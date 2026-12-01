@@ -27,6 +27,15 @@ export CLICOLOR=1
 # alone. POSIX syntax: this file is also sourced by sh from ~/.profile.
 export SHELL="${SHELL:-$(command -v bash)}"
 
+# Set EDITOR, even in non-interactive shells, which start agents.
+for _e in nvim vim vi; do
+  if command -v "$_e" > /dev/null 2>&1; then
+    export EDITOR="$_e"
+    break
+  fi
+done
+unset _e
+
 # used for external fish-shell devcontainer.  No better way to give an external
 # value to devcontainer.json
 if [ -d ~/fish-shell-devcontainer ]; then

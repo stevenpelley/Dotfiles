@@ -4,16 +4,14 @@ source ~/.config/bash/env
 
 set -o vi
 
-# use the best vi available
+# use the best vi available.  EDITOR is set in config/env to be available in
+# non-interactive shells.
 if command -v nvim > /dev/null 2>&1; then
-  export EDITOR="nvim"
   alias vim='nvim'
   alias vi='nvim'
 elif command -v vim > /dev/null 2>&1; then
-  export EDITOR="vim"
   alias vi='vim'
 elif command -v vi > /dev/null 2>&1; then
-  export EDITOR="vi"
   alias vim='vi'
 fi
 

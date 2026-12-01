@@ -20,6 +20,13 @@ unset -f path_prepend path_append
 # forces grep to use color even when accepting input from a pipe
 export CLICOLOR=1
 
+# Zellij, tmux and similar tools take their default shell from the exported
+# $SHELL and fall back to /bin/sh when it is unset. Bash defines SHELL itself
+# but does not export it, and some launchers (wapo-jig) start `bash -l` without
+# it. Keeps an existing value, so sbx's SHELL=/bin/sh and a Mac login are left
+# alone. POSIX syntax: this file is also sourced by sh from ~/.profile.
+export SHELL="${SHELL:-$(command -v bash)}"
+
 # used for external fish-shell devcontainer.  No better way to give an external
 # value to devcontainer.json
 if [ -d ~/fish-shell-devcontainer ]; then

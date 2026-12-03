@@ -18,7 +18,7 @@ ssh disconnects but not VM restarts).
   login shell, interactive or not: `su -l`, `bash -l -c`) and by
   `config/bash/bashrc`; idempotent. `bashrc` keeps its interactive guard, so
   anything a script or kit hook needs belongs in `env`, not `bashrc`
-- `install.sh` — `link` (symlinks), `install` (missing tooling only: gh and gh extensions (`GH_EXTENSIONS`), nvim, tree-sitter, LSPs, Python tools, zellij, lefthook, oh-my-bash, nvim plugins + parsers), `upgrade` (unpinned tools to latest), `all`
+- `install.sh` — `link` (symlinks; also sets git `worktree.useRelativePaths`), `install` (missing tooling only: gh and gh extensions (`GH_EXTENSIONS`), nvim, tree-sitter, LSPs, Python tools, zellij, lefthook, oh-my-bash, nvim plugins + parsers), `upgrade` (unpinned tools to latest), `all`
 - `sbx/dotfiles/dotfiles.yaml` + `dotfiles.dockerfile` — Docker Sandboxes
   **v3** mixin kit, **workload-neutral** (used with sbx/kiro and sbx/claude).
   The image build clones this repo into `/home/agent/Dotfiles` and runs

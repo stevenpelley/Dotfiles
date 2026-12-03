@@ -119,6 +119,16 @@ link_configs() {
   link_agent_instructions
   link_claude_statusline
   install_scripts
+  set_git_config
+}
+
+# Git settings -----------------------------------------------------------------
+# Worktree .git files use relative paths so a repo with worktrees works when
+# mounted at a different path (host vs. Docker sandbox VM). Needs git >= 2.48;
+# older git ignores the key. Existing worktrees are converted with
+# `git worktree repair --relative-paths`.
+set_git_config() {
+  git config --global worktree.useRelativePaths true
 }
 
 # Scripts ----------------------------------------------------------------------

@@ -350,10 +350,16 @@ end
 
 -- UI ---------------------------------------------------------------------------
 
--- Floating markdown buffer for multi-line input. <C-s> saves; q/<Esc> cancel.
+-- Floating markdown buffer for multi-line input. <C-s>, :w, :x and ZZ save;
+-- q/<Esc> cancel. The buffer is "acwrite", so writing it runs BufWriteCmd
+-- (the save) instead of touching a file, and :q on unsaved text warns (E37).
 local function input(title, initial, on_submit)
   local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].buftype = "acwrite"
   vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].swapfile = false
+  -- acwrite needs a buffer name for :w
+  api.nvim_buf_set_name(buf, "agent-review://" .. buf)
   vim.bo[buf].filetype = "markdown"
   api.nvim_buf_set_lines(buf, 0, -1, false, initial or {})
   local width = math.min(100, math.floor(vim.o.columns * 0.7))
@@ -368,7 +374,7 @@ local function input(title, initial, on_submit)
     style = "minimal",
     title = " " .. title .. " ",
     title_pos = "center",
-    footer = " <C-s> save · q / <Esc> cancel ",
+    footer = " <C-s> / :w / ZZ save · q / <Esc> cancel ",
     footer_pos = "center",
   })
   vim.wo[win].wrap = true
@@ -382,11 +388,7 @@ local function input(title, initial, on_submit)
       api.nvim_win_close(win, true)
     end
   end
-  local function submit()
-    if done then
-      return
-    end
-    local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+  local function finish(lines)
     close()
     local text = vim.trim(table.concat(lines, "\n"))
     if text == "" then
@@ -395,6 +397,26 @@ local function input(title, initial, on_submit)
     end
     on_submit(text)
   end
+  local function submit()
+    if done then
+      return
+    end
+    finish(api.nvim_buf_get_lines(buf, 0, -1, false))
+  end
+  -- :w / :x / ZZ. Take the text now; close later, because :x and ZZ close
+  -- the window themselves once the write returns.
+  api.nvim_create_autocmd("BufWriteCmd", {
+    buffer = buf,
+    callback = function()
+      if done then
+        return
+      end
+      done = true
+      local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+      vim.bo[buf].modified = false
+      vim.schedule(function() finish(lines) end)
+    end,
+  })
   vim.keymap.set({ "n", "i" }, "<C-s>", submit, { buffer = buf, desc = "Save" })
   vim.keymap.set("n", "q", close, { buffer = buf, desc = "Cancel" })
   vim.keymap.set("n", "<Esc>", close, { buffer = buf, desc = "Cancel" })

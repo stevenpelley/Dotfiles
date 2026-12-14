@@ -129,7 +129,7 @@ branches above it, and replies to each comment.
 
 | Keys / command | Action |
 |---|---|
-| `<leader>rc` (normal / visual) · `:ReviewComment` | comment on line / selection; float editor, `<C-s>` saves |
+| `<leader>rc` (normal / visual) · `:ReviewComment` | comment on line / selection; float editor: `<C-s>`, `:w` or `ZZ` saves, `q`/`<Esc>` cancel |
 | `<leader>rs` · `:ReviewShow` | show the thread (incl. agent replies) |
 | `<leader>rr` · `:ReviewReply` | reply (reopens the comment) |
 | `<leader>re` / `rt` / `rd` | edit / toggle resolved / delete |

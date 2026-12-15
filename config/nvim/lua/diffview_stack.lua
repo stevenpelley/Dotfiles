@@ -22,12 +22,18 @@
 --     moves each review worktree to its branch's current tip (worktrees with
 --     uncommitted changes to tracked files are left alone, with a warning).
 --
--- Dependencies: by default the current worktree's venv (UV_PROJECT_ENVIRONMENT,
--- else .venv) and node_modules are symlinked into each review worktree. A PR
--- that changes dependencies then resolves against the wrong versions;
--- --create-envs instead installs them per worktree from that PR's lockfile
+-- Dependencies: by default every project's venv (UV_PROJECT_ENVIRONMENT, else
+-- .venv; projects: directories with a tracked pyproject.toml) and
+-- node_modules (package.json) in the current worktree is linked into the same
+-- directory of each review worktree. A venv is one symlink; a node_modules is
+-- a directory of symlinks, one per package, so that pnpm's links to the
+-- workspace's own packages point at the review worktree's copy. A PR that
+-- changes dependencies then resolves against the wrong versions, and
+-- editable installs (uv's .pth files) still point at the current worktree
+-- (pyright resolves the project's own modules from its root first);
+-- --create-envs instead installs them per worktree from that PR's lockfiles
 -- (uv sync --frozen; npm ci / pnpm / yarn --frozen-lockfile), replacing the
--- symlinks. Installs are re-run only when the lockfile changed.
+-- links. Installs are re-run only when the lockfile changed.
 --
 -- :DiffviewStackClean closes the stack's tabs, stops their LSP clients and
 -- removes every review worktree of the repository (asks first if one has
@@ -37,6 +43,7 @@ local M = {}
 
 local api = vim.api
 local STAMP = ".diffview-stack-lock"
+local LINKS = ".diffview-stack-links" -- marks a node_modules of links
 
 local function git(cwd, args)
   local cmd = { "git" }
@@ -100,6 +107,7 @@ local function env_specs()
     {
       dir = "node_modules",
       marker = "package.json",
+      mirror = true,
       installers = {
         { lock = "package-lock.json", cmd = { "npm", "ci", "--no-audit", "--no-fund" } },
         { lock = "pnpm-lock.yaml", cmd = { "pnpm", "install", "--frozen-lockfile" } },
@@ -128,45 +136,119 @@ local function read_file(p)
   return s
 end
 
-local function link_env(top, wt, spec)
-  local src, dst = top .. "/" .. spec.dir, wt .. "/" .. spec.dir
-  if vim.uv.fs_lstat(dst) or not vim.uv.fs_stat(src) then
-    return -- keep whatever is there (symlink or an env created earlier)
+local function join(...)
+  return table.concat(vim.tbl_filter(function(p) return p ~= "" end, { ... }), "/")
+end
+
+-- directories of wt's projects ("" = the root): those with a tracked marker
+-- file, parents before their subdirectories
+local function project_dirs(wt, marker)
+  local dirs = {}
+  for _, f in ipairs(lines(git(wt, { "ls-files", "--", ":(glob)**/" .. marker }))) do
+    local d = vim.fs.dirname(f)
+    table.insert(dirs, d == "." and "" or d)
   end
-  local ok, err = vim.uv.fs_symlink(src, dst)
-  if not ok then
-    warn(("cannot link %s: %s"):format(dst, err))
+  table.sort(dirs)
+  return dirs
+end
+
+-- deletes a tree of links and directories, never following a link
+local function rm_links(dir)
+  for name, type in vim.fs.dir(dir) do
+    local p = dir .. "/" .. name
+    if type == "directory" then
+      rm_links(p)
+    else
+      vim.uv.fs_unlink(p)
+    end
+  end
+  vim.uv.fs_rmdir(dir)
+end
+
+-- removes an environment linked by link_env (never what it links to);
+-- returns whether there was one
+local function unlink_env(dst)
+  local st = vim.uv.fs_lstat(dst)
+  if st and st.type == "link" then
+    vim.uv.fs_unlink(dst)
+    return true
+  elseif st and st.type == "directory" and vim.uv.fs_stat(dst .. "/" .. LINKS) then
+    rm_links(dst)
+    return true
+  end
+  return false
+end
+
+-- dst: a directory of links to src's entries (@scope directories recursed),
+-- except that links to the current worktree's own packages (pnpm workspace
+-- links such as ../../packages/x) point at the review worktree's copy
+local function mirror(top, wt, src, dst)
+  vim.fn.mkdir(dst, "p")
+  local rtop = real(top)
+  for name, type in vim.fs.dir(src) do
+    local s, d = src .. "/" .. name, dst .. "/" .. name
+    if type == "directory" and name:sub(1, 1) == "@" then
+      mirror(top, wt, s, d)
+    else
+      local target = s
+      local r = type == "link" and vim.uv.fs_realpath(s)
+      if r and under(r, rtop) and not r:sub(#rtop + 1):find("/node_modules/", 1, true) then
+        target = wt .. r:sub(#rtop + 1)
+      end
+      vim.uv.fs_symlink(target, d)
+    end
   end
 end
 
-local function create_env(top, wt, spec, label)
-  local inst
-  for _, i in ipairs(spec.installers) do
-    if vim.uv.fs_stat(wt .. "/" .. i.lock) then
-      inst = i
-      break
+-- links the env of the current worktree's project dir into the review worktree
+local function link_env(top, wt, dir, spec)
+  local src, dst = join(top, dir, spec.dir), join(wt, dir, spec.dir)
+  if not vim.uv.fs_stat(src) then
+    return
+  end
+  if spec.mirror then
+    -- rebuilt every time, following the current worktree's dependencies;
+    -- an env created by --create-envs is kept
+    if vim.uv.fs_lstat(dst) and not unlink_env(dst) then
+      return
+    end
+    mirror(top, wt, src, dst)
+    local f = io.open(dst .. "/" .. LINKS, "w")
+    if f then
+      f:close()
+    end
+  elseif not vim.uv.fs_lstat(dst) then -- keep a link or env made earlier
+    local ok, err = vim.uv.fs_symlink(src, dst)
+    if not ok then
+      warn(("cannot link %s: %s"):format(dst, err))
     end
   end
-  if not inst then
-    warn(("%s: no lockfile for %s; linked instead"):format(label, spec.dir))
-    return link_env(top, wt, spec)
+end
+
+-- the installer for dir's lockfile, if dir has one and it is installed
+local function installer(wt, dir, spec, label)
+  for _, i in ipairs(spec.installers) do
+    if vim.uv.fs_stat(join(wt, dir, i.lock)) then
+      if vim.fn.executable(i.cmd[1]) == 0 then
+        warn(("%s: %s not found; %s linked instead"):format(label, i.cmd[1], spec.dir))
+        return nil
+      end
+      return i
+    end
   end
-  if vim.fn.executable(inst.cmd[1]) == 0 then
-    warn(("%s: %s not found; %s linked instead"):format(label, inst.cmd[1], spec.dir))
-    return link_env(top, wt, spec)
-  end
-  local dst = wt .. "/" .. spec.dir
-  local st = vim.uv.fs_lstat(dst)
-  if st and st.type == "link" then
-    vim.uv.fs_unlink(dst) -- the link only, never its target
-  end
-  local stamp = (git(wt, { "hash-object", inst.lock }) or "") .. " " .. table.concat(inst.cmd, " ")
-  if read_file(dst .. "/" .. STAMP) == stamp then
+end
+
+-- installs dir's env from its lockfile (unless the lockfile is unchanged)
+local function create_env(wt, dir, spec, inst, label, force)
+  local cwd = join(wt, dir)
+  local dst = cwd .. "/" .. spec.dir
+  local stamp = (git(cwd, { "hash-object", inst.lock }) or "") .. " " .. table.concat(inst.cmd, " ")
+  if not force and read_file(dst .. "/" .. STAMP) == stamp then
     return
   end
   vim.notify(("DiffviewStack: %s: %s ..."):format(label, table.concat(inst.cmd, " ")))
   vim.cmd.redraw()
-  local res = vim.system(inst.cmd, { cwd = wt, text = true }):wait()
+  local res = vim.system(inst.cmd, { cwd = cwd, text = true }):wait()
   if res.code ~= 0 then
     local err = vim.trim((res.stderr or "") ~= "" and res.stderr or res.stdout or "")
     warn(("%s: %s failed:\n%s"):format(label, table.concat(inst.cmd, " "), err:sub(-800)))
@@ -181,13 +263,48 @@ local function create_env(top, wt, spec, label)
   end
 end
 
+-- every project of the worktree, not just the root: monorepos keep their
+-- venvs and node_modules in subdirectories (apps/x/.venv, packages/y/node_modules)
 local function prepare_envs(top, wt, create, label)
   for _, spec in ipairs(env_specs()) do
-    if vim.uv.fs_stat(wt .. "/" .. spec.marker) then
-      if create then
-        create_env(top, wt, spec, label)
-      else
-        link_env(top, wt, spec)
+    local dirs = project_dirs(wt, spec.marker)
+    -- with --create-envs, each project with a lockfile is installed; one
+    -- without, below an installed one, is a workspace member whose env that
+    -- install creates (pnpm, uv workspaces); any other is linked
+    local roots, insts = {}, {}
+    if create then
+      for _, d in ipairs(dirs) do
+        local l = d == "" and label or label .. ":" .. d
+        insts[d] = installer(wt, d, spec, l)
+        if insts[d] then
+          table.insert(roots, d)
+        end
+      end
+    end
+    local function root_of(d)
+      local found
+      for _, r in ipairs(roots) do -- sorted: the deepest match wins
+        if r == "" or r == d or d:sub(1, #r + 1) == r .. "/" then
+          found = r
+        end
+      end
+      return found
+    end
+    -- remove links first, or an install (pnpm's of a whole workspace)
+    -- writes through them into the current worktree; reinstall where any were
+    local relinked = {}
+    for _, d in ipairs(dirs) do
+      local r = root_of(d)
+      if r and unlink_env(join(wt, d, spec.dir)) then
+        relinked[r] = true
+      end
+    end
+    for _, r in ipairs(roots) do
+      create_env(wt, r, spec, insts[r], r == "" and label or label .. ":" .. r, relinked[r])
+    end
+    for _, d in ipairs(dirs) do
+      if not root_of(d) then
+        link_env(top, wt, d, spec)
       end
     end
   end

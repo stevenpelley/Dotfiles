@@ -103,7 +103,7 @@ require("lazy").setup({
         end
         -- Otherwise it is a project-relative dir name (default ".venv"),
         -- resolved against candidate project roots.
-        local venv_dir = uv_env or ".venv"
+        local venv_dir = (uv_env or ".venv"):gsub("^%./", "")
         for _, base in ipairs({ root, vim.fn.getcwd() }) do
           if base then
             local p = base .. "/" .. venv_dir .. "/bin/" .. exe
@@ -117,13 +117,14 @@ require("lazy").setup({
 
       -- pyright: the langserver binary lives in the project venv and may not be
       -- on PATH (e.g. under the sandbox), so launch it from there, falling back
-      -- to a PATH-installed one. Also point its interpreter at the same venv so
-      -- third-party imports resolve. Settings must be mutated on the client in
+      -- to a PATH-installed one. The venv is the root_dir's, so a file of
+      -- another project or worktree (:DiffviewStack) gets its own. Also point
+      -- its interpreter at the same venv so third-party imports resolve. Settings must be mutated on the client in
       -- on_init: nvim sends them via didChangeConfiguration *after* initialize,
       -- so mutating the initialize params in before_init has no effect.
       vim.lsp.config("pyright", {
-        cmd = function(dispatchers)
-          local server = venv_bin("pyright-langserver", vim.fn.getcwd())
+        cmd = function(dispatchers, config)
+          local server = venv_bin("pyright-langserver", config.root_dir)
             or "pyright-langserver"
           return vim.lsp.rpc.start({ server, "--stdio" }, dispatchers)
         end,
@@ -141,9 +142,9 @@ require("lazy").setup({
       -- binary when the venv has one (falls back to the global ruff). Server
       -- mode stabilized in ruff 0.5.3, so older pinned versions are ignored.
       vim.lsp.config("ruff", {
-        cmd = function(dispatchers)
+        cmd = function(dispatchers, config)
           local exe = "ruff"
-          local venv_ruff = venv_bin("ruff", vim.fn.getcwd())
+          local venv_ruff = venv_bin("ruff", config.root_dir)
           if venv_ruff then
             local v = vim.fn.system({ venv_ruff, "--version" }):match("ruff (%S+)")
             local parsed = v and vim.version.parse(v)

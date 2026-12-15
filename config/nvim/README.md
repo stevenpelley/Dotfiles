@@ -64,7 +64,9 @@ rm -rf ~/.local/share/nvim ~/.local/state/nvim ~/.cache/nvim
 
 - **pyright** prefers the project's own interpreter: `<project root>/.venv/bin/python`
   if present (or `$VIRTUAL_ENV`), so imports resolve against the venv's
-  dependencies. Without either, pyright falls back to its default python.
+  dependencies. The project root is pyright's root for the file (nearest
+  `pyproject.toml`, ...), not nvim's cwd, so files of other worktrees get
+  their own venv. Without either, pyright falls back to its default python.
 - **vtsls** is the TypeScript analogue and needs no configuration: tsserver
   automatically loads the workspace's own `node_modules/typescript` when
   present, falling back to the globally installed one.
@@ -178,18 +180,24 @@ commits): each review worktree moves to its branch's new tip. A review
 worktree with uncommitted changes to tracked files is left where it is, with
 a warning, and its tab opens without LSP.
 
-Dependencies: by default the venv (`$UV_PROJECT_ENVIRONMENT`, else `.venv`)
-and `node_modules` of your current worktree are symlinked into each review
-worktree. That is instant, but a PR that adds, removes or upgrades
-dependencies resolves against your current worktree's versions, so
+Dependencies: by default each project's venv (`$UV_PROJECT_ENVIRONMENT`, else
+`.venv`) and `node_modules` in your current worktree is linked into the same
+directory of each review worktree. A project is any directory with a tracked
+`pyproject.toml` (venv) or `package.json` (`node_modules`), so monorepos with
+`apps/x/.venv` or per-package pnpm `node_modules` work too. A venv is one
+symlink. A `node_modules` is a directory of per-package symlinks, so pnpm's
+links to the workspace's own packages (`../../packages/x`) point at the review
+worktree's copy, not yours. That is instant, but a PR that adds, removes or
+upgrades dependencies resolves against your current worktree's versions, so
 intermediate PRs can show wrong errors or unresolved imports. With
 `--create-envs` each review worktree instead installs its own from that PR's
-lockfile (`uv sync --frozen`; `npm ci`, `pnpm`/`yarn install
---frozen-lockfile`), replacing the symlinks; installs block nvim while they
-run and are repeated only when the lockfile changed. Without a lockfile or
-the installer, it falls back to the symlink. An absolute
-`UV_PROJECT_ENVIRONMENT` is one shared venv, so it is never linked or
-created.
+lockfiles (`uv sync --frozen`; `npm ci`, `pnpm`/`yarn install
+--frozen-lockfile`), replacing the links: every project with a lockfile is
+installed, projects below it without one (workspace members) are left to that
+install, and the rest are linked. Installs block nvim while they run and are
+repeated only when the lockfile changed. Without the installer, it falls back
+to the links. An absolute `UV_PROJECT_ENVIRONMENT` is one shared venv, so it
+is never linked or created.
 
 `:DiffviewStackClean` closes the review worktrees' tabs and buffers, stops
 their language servers and removes all of the repository's review

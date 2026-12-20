@@ -336,7 +336,7 @@ TREE_SITTER_VERSION=v0.27.0
 # zellij and lefthook, where they come from GitHub release binaries (brew has
 # its own version). Pinned rather than looked up in GitHub's releases API: one
 # 5xx from the API used to fail a whole kit image build.
-ZELLIJ_VERSION=v0.45.1
+ZELLIJ_VERSION=v0.46.1
 LEFTHOOK_VERSION=v2.2.2
 # gh from its GitHub release tarball where there is no brew (gh-stack needs a
 # recent gh; distro packages lag far behind).
@@ -595,12 +595,17 @@ install_lsps() {
   done
 }
 
+# zellij: brew's where there is brew (moved on by `upgrade`), otherwise the
+# musl release binary pinned by ZELLIJ_VERSION into ~/.local/bin, replaced
+# when it is off its pin. config/zellij/config.kdl follows the pin: it may use
+# options and actions an older zellij cannot parse.
 install_zellij() {
-  if which zellij > /dev/null; then
+  if which brew > /dev/null; then
+    brew list --formula zellij > /dev/null 2>&1 || brew install zellij
     return
   fi
-  if which brew > /dev/null; then
-    brew install zellij
+  if [ -x ~/.local/bin/zellij ] &&
+    [ "$(~/.local/bin/zellij --version | awk '{print $2}')" = "${ZELLIJ_VERSION#v}" ]; then
     return
   fi
   # Linux: static binary from GitHub releases (not in apt)

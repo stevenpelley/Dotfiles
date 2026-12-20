@@ -152,9 +152,15 @@ ssh disconnects but not VM restarts).
   C compiler, and downloads parser sources from `codeload.github.com`.
   Machines coming from the old `v0.10.0` pin keep stale parsers in the plugin
   checkout (`lazy/nvim-treesitter/parser{,-info}`) — delete them.
-- `config/zellij/config.kdl` is the upstream `unlock-first` keybind preset
-  (zellij v0.45.1, `default-plugins/configuration/src/presets.rs`) materialized
-  verbatim. Intentional customizations: in `normal` mode,
+- `config/zellij/config.kdl` references zellij's built-in `unlock-first`
+  keybind preset (`keybinds preset="unlock-first" { ... }`, zellij ≥ 0.46;
+  print it with `zellij setup --dump-keybinds unlock-first`) and binds only
+  the additions on top. The config follows `ZELLIJ_VERSION`: an older zellij
+  cannot parse it, so bump the pin and check the config together (there is
+  no dump of the effective keybinds; verify by driving keys in a test
+  session). `show_setup_screen false` keeps 0.46's setup screen from offering
+  to replace `~/.local/bin/zellij` or rewrite this file. Intentional
+  customizations: in `normal` mode,
   `Alt+g` → `Write 7` (passes Ctrl+G to the focused pane so coding agents can
   open their prompt editor), deliberately **not** bound in `locked` mode; and
   nested-session navigation — `Alt+u`/`Alt+m` (`FocusHostSession`/

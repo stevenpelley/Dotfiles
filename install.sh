@@ -328,27 +328,27 @@ link_agent_skills() {
 # Bump NVIM_VERSION together with the nvim-treesitter commit in
 # config/nvim/lazy-lock.json — nvim-treesitter's main branch only supports the
 # latest stable nvim.
-NVIM_VERSION=v0.12.5
+NVIM_VERSION=v0.13.0
 # tree-sitter CLI, required by nvim-treesitter (main) to build parsers.
 # Official release binary (glibc on Linux); not npm, which nvim-treesitter
 # does not support.
-TREE_SITTER_VERSION=v0.27.0
+TREE_SITTER_VERSION=v0.27.3
 # zellij and lefthook, where they come from GitHub release binaries (brew has
 # its own version). Pinned rather than looked up in GitHub's releases API: one
 # 5xx from the API used to fail a whole kit image build.
 ZELLIJ_VERSION=v0.46.1
-LEFTHOOK_VERSION=v2.2.2
+LEFTHOOK_VERSION=v2.3.3
 # gh from its GitHub release tarball where there is no brew (gh-stack needs a
 # recent gh; distro packages lag far behind).
-GH_VERSION=v2.104.0
+GH_VERSION=v2.108.0
 # Where there is no brew, the Python tools and the Node.js language servers
 # run on a private uv and node under ~/.local/opt, not on whatever python3 or
 # node the machine has: a Docker sandbox kit image built with one base must
 # keep working on any workload, and those differ in both. They are not put on
 # PATH; the tools they install are.
-UV_VERSION=0.13.9
+UV_VERSION=0.14.0
 UV_TOOLS_PYTHON=3.13
-NODE_VERSION=v26.13.1
+NODE_VERSION=v26.15.1
 PYTHON_TOOLS="jc jello jellex ruff"
 LSP_NPM_PACKAGES="pyright @vtsls/language-server typescript"
 LSP_BINS="pyright pyright-langserver vtsls"

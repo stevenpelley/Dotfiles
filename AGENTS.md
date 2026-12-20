@@ -132,7 +132,7 @@ ssh disconnects but not VM restarts).
   in tests, otherwise CLI invocations route into the user's live session
   (e.g. `zellij --layout X` becomes "add tab to current session").
 - Neovim is pinned to one exact release (`NVIM_VERSION` in `install.sh`,
-  currently v0.12.5) and installed **identically on macOS and Linux** from the
+  currently v0.13.0) and installed **identically on macOS and Linux** from the
   official GitHub release tarball into `~/.local/opt/nvim-<version>`, with
   `~/.local/bin/nvim` symlinked to it. brew/apt are deliberately not used:
   brew floats to the newest release (this caused a macOS-only

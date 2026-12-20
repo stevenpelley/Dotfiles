@@ -1,5 +1,5 @@
 -- Neovim configuration optimized for *reading* code with LSP features.
--- Targets exactly the Neovim pinned in install.sh (NVIM_VERSION, 0.12.5):
+-- Targets exactly the Neovim pinned in install.sh (NVIM_VERSION, 0.13.0):
 -- native vim.lsp.config/enable, and nvim-treesitter's main branch, which
 -- supports only the latest stable release.
 

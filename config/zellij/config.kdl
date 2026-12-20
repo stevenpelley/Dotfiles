@@ -25,6 +25,10 @@ nested_session_handling "descend"
 // ~/.local/bin/zellij and to rewrite this file's keybindings; both are
 // install.sh's and this repo's job, and it would greet every fresh sandbox.
 show_setup_screen false
+// 0.46 picks its dark or light theme from what the terminal reports, and
+// Ghostty reports the macOS appearance rather than its own background: in
+// light mode zellij drew dark text and near-white bars on a dark terminal.
+explicit_theme_hue "dark"
 keybinds preset="unlock-first" {
     normal {
         // after Ctrl+g (zellij command state): Option+g sends Ctrl+G to the

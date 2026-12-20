@@ -6,7 +6,7 @@ hierarchy, diffs) without the IDE. Plain `nvim` uses this config.
 
 ## Requirements
 
-- Neovim **0.12.5**, exactly. `install.sh` pins it (`NVIM_VERSION`) and installs
+- Neovim **0.13.0**, exactly. `install.sh` pins it (`NVIM_VERSION`) and installs
   the official GitHub release tarball the same way on macOS and Linux —
   `~/.local/opt/nvim-<version>`, symlinked as `~/.local/bin/nvim`. brew/apt
   are not used (brew floats to the newest release, apt lags far behind), and

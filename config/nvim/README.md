@@ -173,7 +173,12 @@ right side real files with full LSP:
   `~/.cache/nvim/diffview-stack/<repo>-<hash>/<branch>`. Detached, so the
   branches can still be checked out anywhere and `git rebase --update-refs`
   (the `address-review` restack) still moves them. Each worktree runs its own
-  language servers.
+  language servers, but only the 2 review worktrees you visited last have
+  them running (a TypeScript server for a large project takes about 1 GB).
+  Opening the stack starts only the tab it lands on; entering another PR's
+  tab starts its servers (a few seconds to load the project) and stops those
+  of the least recently visited. Your current worktree is never limited.
+  Change the number with `require("diffview_stack").setup({ lsp_worktrees = n })`.
 
 Re-run `:DiffviewStack` after the stack changes (e.g. the agent added fix
 commits): each review worktree moves to its branch's new tip. A review

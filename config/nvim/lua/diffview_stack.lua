@@ -21,6 +21,8 @@
 --     `git rebase --update-refs` still moves them. Re-running :DiffviewStack
 --     moves each review worktree to its branch's current tip (worktrees with
 --     uncommitted changes to tracked files are left alone, with a warning).
+-- Language servers run only in the review worktrees of the 2 tabs last
+-- visited (setup{ lsp_worktrees = n }); see "language servers" below.
 --
 -- Dependencies: by default every project's venv (UV_PROJECT_ENVIRONMENT, else
 -- .venv; projects: directories with a tracked pyproject.toml) and
@@ -344,6 +346,106 @@ local function prepare_worktree(repo, b, create_envs)
   return path
 end
 
+-- language servers -----------------------------------------------------------------
+
+-- A language server per review worktree runs a small machine out of memory
+-- (a TypeScript server for a CDK project takes ~1 GB), so they run only in
+-- the M.lsp_worktrees most recently visited review worktrees. vim.lsp.start
+-- refuses buffers of the others; visiting a worktree (entering its tab, or a
+-- buffer of its files) starts its servers for its loaded buffers and stops
+-- those of the least recently visited beyond the limit. The current worktree
+-- is never limited. While :DiffviewStack opens its tabs nothing is visited,
+-- so only the tab it ends on starts servers.
+
+M.lsp_worktrees = 2
+local recent = {} -- review worktrees allowed language servers, most recent first
+local opening = false
+
+-- the review worktree containing path (a real path), or nil
+local function review_worktree(path)
+  if not path or path:sub(1, 1) ~= "/" then
+    return nil
+  end
+  local base = real(vim.fn.stdpath("cache") .. "/diffview-stack")
+  local p = real(path)
+  if p:sub(1, #base + 1) ~= base .. "/" then
+    return nil
+  end
+  local repo_dir, branch = p:sub(#base + 2):match("^([^/]+)/([^/]+)")
+  return repo_dir and (base .. "/" .. repo_dir .. "/" .. branch) or nil
+end
+
+local function lsp_allowed(wt)
+  return vim.tbl_contains(recent, wt)
+end
+
+local function visit(wt)
+  if opening or recent[1] == wt then
+    return
+  end
+  recent = vim.tbl_filter(function(w) return w ~= wt end, recent)
+  table.insert(recent, 1, wt)
+  while #recent > math.max(M.lsp_worktrees, 1) do
+    table.remove(recent)
+  end
+  for _, client in ipairs(vim.lsp.get_clients()) do
+    local cwt = client.root_dir and review_worktree(client.root_dir)
+    if cwt and not lsp_allowed(cwt) then
+      client:stop()
+    end
+  end
+  -- start wt's servers: re-run vim.lsp.enable's FileType handler only
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    if
+      api.nvim_buf_is_loaded(buf)
+      and vim.bo[buf].buftype == ""
+      and vim.bo[buf].filetype ~= ""
+      and review_worktree(api.nvim_buf_get_name(buf)) == wt
+    then
+      pcall(api.nvim_exec_autocmds, "FileType", { group = "nvim.lsp.enable", buffer = buf })
+    end
+  end
+end
+
+-- the review worktree of the current buffer, else of the current tab's diffview
+local function current_worktree()
+  local wt = review_worktree(api.nvim_buf_get_name(0))
+  if wt then
+    return wt
+  end
+  local ok, lib = pcall(require, "diffview.lib")
+  local view = ok and lib.tabpage_to_view(api.nvim_get_current_tabpage())
+  local top = view and view.adapter and view.adapter.ctx.toplevel
+  return top and review_worktree(top)
+end
+
+local function setup_lsp_limit()
+  if M._lsp_start then
+    return -- already wrapped
+  end
+  local start = vim.lsp.start
+  M._lsp_start = start
+  ---@diagnostic disable-next-line: duplicate-set-field
+  vim.lsp.start = function(config, opts)
+    local buf = opts and opts.bufnr or 0
+    buf = buf == 0 and api.nvim_get_current_buf() or buf
+    local wt = review_worktree(api.nvim_buf_get_name(buf))
+    if wt and not lsp_allowed(wt) then
+      return nil
+    end
+    return start(config, opts)
+  end
+  api.nvim_create_autocmd({ "TabEnter", "BufEnter" }, {
+    group = api.nvim_create_augroup("diffview-stack-lsp", { clear = true }),
+    callback = function()
+      local wt = current_worktree()
+      if wt then
+        visit(wt)
+      end
+    end,
+  })
+end
+
 -- the stack ------------------------------------------------------------------------
 
 -- diffview's synchronous git calls sometimes lose their stdout when other
@@ -443,39 +545,53 @@ function M.open(opts)
   local lib = require("diffview.lib")
   local first, labels = nil, {}
   local parent = base
-  for i, b in ipairs(stack) do
-    local label = ("%d %s...%s"):format(i, parent, b.name)
-    local args = { parent .. "..." .. b.name }
-    if b.sha == head then
-      vim.list_extend(args, { "-C" .. repo.top, "--imply-local" })
-      label = label .. " (this worktree)"
-    else
-      local wt, werr = prepare_worktree(repo, b, opts.create_envs)
-      if wt then
-        -- untracked: the env symlinks are not matched by `.venv/`-style ignores
-        vim.list_extend(args, { "-C" .. wt, "--imply-local", "--untracked-files=no" })
+  opening = true -- see "language servers"
+  local ok, oerr = pcall(function()
+    for i, b in ipairs(stack) do
+      local label = ("%d %s...%s"):format(i, parent, b.name)
+      local args = { parent .. "..." .. b.name }
+      if b.sha == head then
+        vim.list_extend(args, { "-C" .. repo.top, "--imply-local" })
+        label = label .. " (this worktree)"
       else
-        warn(("%s: %s; tab opened without LSP"):format(b.name, werr))
-        table.insert(args, "-C" .. repo.top)
-        label = label .. " (no LSP)"
+        local wt, werr = prepare_worktree(repo, b, opts.create_envs)
+        if wt then
+          -- untracked: the env symlinks are not matched by `.venv/`-style ignores
+          vim.list_extend(args, { "-C" .. wt, "--imply-local", "--untracked-files=no" })
+        else
+          warn(("%s: %s; tab opened without LSP"):format(b.name, werr))
+          table.insert(args, "-C" .. repo.top)
+          label = label .. " (no LSP)"
+        end
       end
+      local view = open_view(lib, args)
+      if not view then
+        label = label .. " (FAILED to open)"
+      else
+        view:open()
+        first = first or view.tabpage
+        -- let this view's first file update finish before starting the next
+        vim.wait(10000, function() return view.initialized end, 10)
+      end
+      table.insert(labels, label)
+      parent = b.name
     end
-    local view = open_view(lib, args)
-    if not view then
-      label = label .. " (FAILED to open)"
-    else
-      view:open()
-      first = first or view.tabpage
-      -- let this view's first file update finish before starting the next
-      vim.wait(10000, function() return view.initialized end, 10)
-    end
-    table.insert(labels, label)
-    parent = b.name
+  end)
+  opening = false
+  if not ok then
+    error(oerr, 0)
   end
   if first then
     api.nvim_set_current_tabpage(first)
   end
-  vim.notify("DiffviewStack (gt / gT between PRs):\n" .. table.concat(labels, "\n"))
+  local wt = current_worktree()
+  if wt then
+    visit(wt) -- no TabEnter if first was already current
+  end
+  vim.notify(
+    ("DiffviewStack (gt / gT between PRs; LSP in the %d review worktree(s) last visited):\n"):format(M.lsp_worktrees)
+      .. table.concat(labels, "\n")
+  )
 end
 
 -- cleanup ----------------------------------------------------------------------------
@@ -519,6 +635,7 @@ function M.clean(force)
       client:stop(true)
     end
   end
+  recent = vim.tbl_filter(function(w) return not under(w, repo.root) end, recent)
   for _, buf in ipairs(api.nvim_list_bufs()) do
     local name = api.nvim_buf_get_name(buf)
     if name ~= "" and name:sub(1, 1) == "/" and under(name, repo.root) then
@@ -542,7 +659,10 @@ function M.clean(force)
   vim.notify(("DiffviewStack: removed %d review worktree(s)"):format(removed))
 end
 
-function M.setup()
+---@param opts? { lsp_worktrees?: integer } review worktrees with language servers (default 2)
+function M.setup(opts)
+  M.lsp_worktrees = opts and opts.lsp_worktrees or M.lsp_worktrees
+  setup_lsp_limit()
   vim.api.nvim_create_user_command("DiffviewStack", function(o)
     local opts, pos = {}, {}
     for _, a in ipairs(o.fargs) do

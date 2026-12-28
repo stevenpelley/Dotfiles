@@ -136,14 +136,15 @@ Tags you can write in a comment or reply:
 | Tag | Meaning |
 |---|---|
 | `@no-approval` | make this change without discussing it or waiting for approval |
-| `@workflow-feedback` | the text after it is feedback on the review workflow itself; the agent does not act on it. `review.py prune` deletes it along with other closed comments |
+| `@workflow-feedback` | the text after it is feedback on the review workflow itself; the agent does not act on it. Collect it with `review.py log --feedback` |
 
 | Keys / command | Action |
 |---|---|
 | `<leader>rc` (normal / visual) · `:ReviewComment` | comment on line / selection; float editor: `<C-s>`, `:w` or `ZZ` saves, `q`/`<Esc>` cancel |
+| `<leader>rt` (normal / visual) · `:ReviewTag [name]` | tag the line / selection from a menu, one key: `c` too complex, `i` too indirect, `x` needs explanation, `w` why this way?, `p` wrong place. Saved at once |
 | `<leader>rs` · `:ReviewShow` | show the thread (incl. agent replies) |
 | `<leader>rr` · `:ReviewReply` | reply (reopens the comment) |
-| `<leader>re` / `rt` / `rd` | edit / toggle resolved / delete |
+| `<leader>re` / `rx` / `rd` | edit / toggle resolved / delete |
 | `<leader>rl` / `rL` · `:ReviewList[!]` | comments panel: open / all comments, and the thread of the selected one |
 | `:ReviewGo <id>` | jump to a comment's code in its diff, and show its thread; the agent prints this command with each comment. Type `:`, then paste |
 | `<leader>fR` | discover: telescope list of all review keymaps (`<CR>` runs one); also `<leader>r` + pause for the which-key menu, `<leader>ft` → "Review" for the commands |
@@ -155,6 +156,26 @@ answered with a question. Comments live in `<git-common-dir>/agent-review/`
 the skill's `review.py`, so this needs `python3`. Several machines can use one
 clone at once, such as two sandboxes and their host: each adds to its own file. Signs appear when the reviewed
 revision is shown again.
+
+A tag is an ordinary comment that says no more than its label, for when stopping
+to write would break your reading. The agent treats it as something to discuss:
+it says what it thinks you mean and what it would do. To say more yourself, edit
+it or reply.
+
+Every change to a comment, yours or the agent's, is also appended to a log in
+`~/.local/state/agent-review/` (`$XDG_STATE_HOME` is respected), with the code and
+the whole thread. It survives `review.py prune`, deleting the comment and
+deleting the clone. In a sandbox, mount that directory from the host, or the log
+goes away with the sandbox; several sandboxes can share it, because each writes
+its own file. Search it from anywhere:
+
+```bash
+review=~/Dotfiles/agents/skills/address-review/scripts/review.py
+python3 $review log "retry"                      # comments, threads, code and paths
+python3 $review log --tag complex --since 2026-01-01
+python3 $review log --feedback                   # everything after @workflow-feedback
+python3 $review log --import                     # add a repository's older comments
+```
 
 The panel (`lua/agent_review_panel.lua`) lists the comments of every
 repository with an open diffview tab: first those waiting for you (the agent

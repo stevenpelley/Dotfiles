@@ -54,7 +54,9 @@ ssh disconnects but not VM restarts).
   writes them, in `<git-common-dir>/agent-review/changes/`, one append-only
   file per machine. Keep it so: tests with two machines on a shared folder
   lost updates or failed with SQLite, with lock files and with files replaced
-  by a rename
+  by a rename. It also appends every change to a permanent log, described
+  there. The log holds code and comments from private repositories: never
+  commit any of it
 - `config/nvim/lua/diffview_stack.lua` — `:DiffviewStack`, one diffview tab
   per branch of a PR stack, each in its own detached review worktree under
   `~/.cache/nvim/diffview-stack/` (see `config/nvim/README.md`). Comments
@@ -119,7 +121,8 @@ ssh disconnects but not VM restarts).
     buffer-map callback to submit (diffview loads asynchronously). For jumps,
     also restack and re-run `DiffviewStack`, then `:ReviewGo <id>`. Also
     run several `review.py reply` at once. diffview sets a file's `symbol` only
-    when it is first opened: test jumps to files not opened yet
+    when it is first opened: test jumps to files not opened yet. Point
+    `XDG_STATE_HOME` at a temp dir, or the test comments end up in the real log
   - skill/instruction links: run `link_agent_skills` and
     `link_agent_instructions` with `HOME` pointed at a temp dir
   - mcpcli: `uv run --no-project python -m py_compile` on `mcpcli.py`, and

@@ -14,7 +14,8 @@
 -- Storage: only the skill's scripts/review.py reads and writes the comments; it
 -- describes the files, in <git-common-dir>/agent-review/changes/. Inside .git
 -- they can never be committed, and the common dir is shared by every worktree
--- of the repository. Fields that are new here need no change there.
+-- of the repository. Fields that are new here need no change there. It also
+-- keeps a permanent log of every change, outside the repository.
 --
 -- Schema (all optional fields are omitted rather than null):
 --   id          "r" + 6 hex chars
@@ -24,6 +25,8 @@
 --               worktree than the agent's, e.g. a :DiffviewStack review
 --               worktree. WORKTREE/UNCOMMITTED lines live in this worktree
 --   head        branch (or detached SHA) checked out in `repo` at review time
+--   branch      a branch at that commit if `head` is a detached SHA, as in a
+--               :DiffviewStack review worktree
 --   head_sha    40-char SHA of `repo`'s HEAD at review time (always set)
 --   rev         viewed revision: 40-char SHA | "INDEX" | "WORKTREE"
 --   side        "old" | "new" (left / right side of the diff)
@@ -37,6 +40,9 @@
 --               between rev and other_rev touching the file.
 --   body        the comment text
 --   replies     [{ by = "user" | "agent", body, at, commit? }]
+--   tag         what was chosen in the tag menu, e.g. "complex" (see TAGS)
+--   stage       "tagged": only the tag was chosen, and `body` is its label. Gone
+--               once the user edits the comment or replies in their own words
 --
 -- Signs/virtual text mark commented lines in diff and file buffers. Line
 -- numbers are those of the reviewed revision. If a file has changed since, a
@@ -56,6 +62,15 @@ local DOTFILES = vim.fs.normalize(vim.uv.fs_realpath(debug.getinfo(1, "S").sourc
 local REVIEW_PY = DOTFILES .. "/agents/skills/address-review/scripts/review.py"
 local SHA_PATTERN = "^(" .. ("%x"):rep(40) .. ") %d+ %d+"
 local ZERO_SHA = ("0"):rep(40)
+
+-- the tag menu, in order; `body` is what the comment says until it is discussed
+local TAGS = {
+  { key = "c", name = "complex", body = "Too complex: simplify this" },
+  { key = "i", name = "indirect", body = "Too indirect: too many layers or abstractions" },
+  { key = "x", name = "explain", body = "Needs explanation: missing context or comments" },
+  { key = "w", name = "why", body = "Why this way?" },
+  { key = "p", name = "place", body = "Wrong place: organize it differently" },
+}
 
 -- git ------------------------------------------------------------------------
 
@@ -126,6 +141,8 @@ local function review_py(store, args, input)
   local res = proc:wait()
   if res.code ~= 0 then
     error("review: " .. vim.trim(res.stderr or ""), 0)
+  elseif vim.trim(res.stderr or "") ~= "" then
+    vim.notify(vim.trim(res.stderr), vim.log.levels.WARN) -- saved, but not logged
   end
   return vim.json.decode(res.stdout, { luanil = { object = true, array = true } })
 end
@@ -608,8 +625,9 @@ end
 
 -- actions ----------------------------------------------------------------------
 
---- Add a comment on lines s..e (1-based, inclusive) of the current window.
-function M.add(s, e)
+-- Captures lines s..e of the current window now. Returns save(body, extra),
+-- which stores a comment on them, and a title.
+local function capture(s, e)
   local loc, store = current_loc()
   if not loc then
     return
@@ -621,17 +639,21 @@ function M.add(s, e)
   local head_sha = vim.trim(git({ "rev-parse", "HEAD" }, { cwd = loc.top }) or "")
   local head = git({ "rev-parse", "--abbrev-ref", "HEAD" }, { cwd = loc.top })
   head = head and vim.trim(head)
+  local branch
   if head == "HEAD" then
     head = head_sha
+    local out = git({ "for-each-ref", "--points-at", "HEAD", "--format=%(refname:short)", "refs/heads" }, { cwd = loc.top })
+    branch = out and out:match("[^\n]+")
   end
   local title = string.format("%s %s:%d-%d", short(loc.rev), loc.path, s, e)
-  input("Review " .. title, nil, function(body)
-    local c = {
+  return function(body, extra)
+    local c = vim.tbl_extend("error", {
       id = new_id(),
       status = "open",
       created = now(),
       repo = loc.top,
       head = head,
+      branch = branch,
       head_sha = head_sha ~= "" and head_sha or nil,
       rev = loc.rev,
       side = loc.side,
@@ -644,17 +666,94 @@ function M.add(s, e)
       context = context,
       commits = #commits > 0 and commits or nil, -- an empty Lua table would be {} in JSON
       body = body,
-    }
+    }, extra or {})
     change(store, "add", c.id, { comment = c })
     vim.notify(string.format("review: %s saved (%s)", c.id, title))
     M.refresh()
-  end)
+  end, title
+end
+
+--- Add a comment on lines s..e (1-based, inclusive) of the current window.
+function M.add(s, e)
+  local save_comment, title = capture(s, e)
+  if save_comment then
+    input("Review " .. title, nil, save_comment)
+  end
+end
+
+-- Menu of TAGS at the cursor; one key picks. Calls fn(tag) once it is closed.
+local function pick_tag(fn)
+  local lines, width = {}, 0
+  for _, t in ipairs(TAGS) do
+    table.insert(lines, string.format(" %s  %s ", t.key, t.body))
+    width = math.max(width, #lines[#lines])
+  end
+  local buf = api.nvim_create_buf(false, true)
+  api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].modifiable = false
+  vim.bo[buf].bufhidden = "wipe"
+  local win = api.nvim_open_win(buf, true, {
+    relative = "cursor",
+    row = 1,
+    col = 0,
+    width = width,
+    height = #lines,
+    border = "rounded",
+    style = "minimal",
+    title = " Tag ",
+    footer = " q cancel ",
+  })
+  vim.wo[win].cursorline = true
+  local function close()
+    if api.nvim_win_is_valid(win) then
+      api.nvim_win_close(win, true)
+    end
+  end
+  local function map(lhs, desc, tag)
+    vim.keymap.set("n", lhs, function()
+      local t = tag and tag()
+      close()
+      if t then
+        fn(t)
+      end
+    end, { buffer = buf, nowait = true, desc = desc })
+  end
+  for i, t in ipairs(TAGS) do
+    api.nvim_buf_set_extmark(buf, ns, i - 1, 1, { end_col = 2, hl_group = "Special" })
+    map(t.key, t.body, function() return t end)
+  end
+  map("<CR>", "Choose", function() return TAGS[api.nvim_win_get_cursor(win)[1]] end)
+  map("q", "Cancel")
+  map("<Esc>", "Cancel")
+  api.nvim_create_autocmd("WinLeave", { buffer = buf, once = true, callback = function() vim.schedule(close) end })
+end
+
+--- Tag lines s..e: saved at once, to be discussed later. Without a name, asks.
+function M.tag(s, e, name)
+  local save_comment = capture(s, e)
+  if not save_comment then
+    return
+  end
+  local function save_tag(t)
+    save_comment(t.body, { tag = t.name, stage = "tagged" })
+  end
+  if not name or name == "" then
+    pick_tag(save_tag)
+    return
+  end
+  for _, t in ipairs(TAGS) do
+    if t.name == name then
+      save_tag(t)
+      return
+    end
+  end
+  vim.notify("review: no tag " .. name, vim.log.levels.WARN)
 end
 
 function M.edit()
   with_comment_at_cursor(function(c, store)
     input("Edit " .. c.id, vim.split(c.body or "", "\n"), function(body)
-      local saved = change(store, "edit", c.id, { set = { body = body } })
+      local saved = change(store, "edit", c.id, { set = { body = body, stage = vim.NIL } })
       M.refresh()
       return saved
     end)
@@ -664,7 +763,7 @@ end
 local function add_reply(c, store, body)
   local saved = change(store, "reply", c.id, {
     reply = { by = "user", body = body, at = now() },
-    set = { status = "open" },
+    set = { status = "open", stage = vim.NIL },
   })
   M.refresh()
   return saved
@@ -704,6 +803,9 @@ local function thread_lines(c)
   local lines = {
     string.format("**%s** · %s · %s %s:%d-%d", c.id, c.status, short(c.rev), c.path, c.line_start, c.line_end),
   }
+  if c.tag then
+    table.insert(lines, "tag: " .. c.tag .. (c.stage == "tagged" and " (not discussed yet)" or ""))
+  end
   if c.context then
     table.insert(lines, "in `" .. c.context .. "`")
   end
@@ -749,6 +851,14 @@ function M.setup()
   local panel = require("agent_review_panel")
   local cmd = api.nvim_create_user_command
   cmd("ReviewComment", function(o) M.add(o.line1, o.line2) end, { range = true, desc = "Add review comment" })
+  cmd("ReviewTag", function(o) M.tag(o.line1, o.line2, o.args) end, {
+    range = true,
+    nargs = "?",
+    complete = function(lead)
+      return vim.tbl_filter(function(n) return vim.startswith(n, lead) end, vim.tbl_map(function(t) return t.name end, TAGS))
+    end,
+    desc = "Tag lines, e.g. as too complex (menu without an argument)",
+  })
   cmd("ReviewEdit", M.edit, { desc = "Edit review comment under cursor" })
   cmd("ReviewReply", M.reply, { desc = "Reply to review comment under cursor (reopens it)" })
   cmd("ReviewToggle", M.toggle_resolved, { desc = "Toggle resolved on review comment under cursor" })
@@ -766,7 +876,9 @@ function M.setup()
   map("x", "<leader>rc", ":ReviewComment<CR>", { desc = "Review: comment on selection" })
   map("n", "<leader>re", M.edit, { desc = "Review: edit comment" })
   map("n", "<leader>rr", M.reply, { desc = "Review: reply (reopens)" })
-  map("n", "<leader>rt", M.toggle_resolved, { desc = "Review: toggle resolved" })
+  map("n", "<leader>rt", "<Cmd>ReviewTag<CR>", { desc = "Review: tag line" })
+  map("x", "<leader>rt", ":ReviewTag<CR>", { desc = "Review: tag selection" })
+  map("n", "<leader>rx", M.toggle_resolved, { desc = "Review: toggle resolved" })
   map("n", "<leader>rd", M.delete, { desc = "Review: delete comment" })
   map("n", "<leader>rs", M.show, { desc = "Review: show thread" })
   map("n", "<leader>rl", function() panel.open(false) end, { desc = "Review: panel of open comments" })

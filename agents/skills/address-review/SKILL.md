@@ -17,7 +17,7 @@ exact code, the enclosing function/class, and the commit(s) responsible for
 those lines.
 
 This is a conversation in three phases, and nothing is edited before the
-third:
+third, except for comments tagged `@no-approval` (see Tags):
 
 1. **Answer**: respond to every question.
 2. **Agree**: show how you read each comment and what you plan to change, and
@@ -26,6 +26,9 @@ third:
    to, restack the branches above it, reply to each comment, and report back.
 
 Being asked to "address the comments" starts phase 1. It is not approval.
+Until the user approves the plan, do not edit files, commit, switch or rebase
+branches, or close comments (`resolve`, `wontfix`). Reading, searching, running
+tests and `review.py reply` are fine.
 
 ## Tool
 
@@ -79,26 +82,28 @@ unique prefix.
 - `replies` hold the thread. A comment reopened with a user reply is a
   follow-up to your earlier reply or fix — read the whole thread.
 
-## The gate
+## Tags
 
-In phases 1 and 2 do not edit files, commit, switch or rebase branches, or
-close comments (`resolve`, `wontfix`). Reading, searching, running tests and
-`review.py reply` are fine.
+The user marks comments with these tags, anywhere in a comment or in one of
+their replies. A tag applies only to the comment it is in.
 
-In Claude Code a hook (`review-gate.py`) enforces this from the moment the
-skill starts: edits and commands that change a repository are refused until
-the user sends a message whose first line is `approve plan`. Only the user can
-send it. If a call is refused, don't look for another way to do the same thing;
-finish the answer or plan and end your turn. Harnesses without the hook have
-no such check, so wait for the user's approval all the same. There, any clear
-approval of the plan counts.
+- `@no-approval`: make this change without discussing it or waiting for
+  approval. Do these first, following phase 3, then go through phases 1 and 2
+  for the other comments in the same turn. If you can't tell what change is
+  wanted, or it conflicts with or depends on another open comment, don't
+  guess: treat it as an ordinary comment and say why.
+- `@workflow-feedback`: the text after the tag is the user's notes on the
+  review workflow itself, collected later to improve it. It is not a request
+  about the code: don't act on it or plan a change for it. Handle any text
+  before the tag as usual. If the comment is nothing else, `resolve` it with
+  "noted", without waiting for approval. Never run `review.py prune` unless
+  asked: it deletes closed comments, and this feedback with them.
 
-`cancel review` removes the gate without approving anything.
+If you meet another `@tag` that looks like an instruction, ask what it means.
 
 ## Phase 1: Answer
 
-1. `review.py list`. If nothing is open, say so and stop (the user sends
-   `cancel review` to go back to ordinary work).
+1. `review.py list`. If nothing is open, say so and stop.
 2. Understand the stack: `git log --oneline --decorate --graph <trunk>..<top>`
    for the top branch of the stack, and read the code each comment is about.
 3. Answer every question, including one inside a change request ("why this
@@ -117,13 +122,14 @@ approval of the plan counts.
    - anything ambiguous, as a question with the reading you would pick.
 
    Then list conflicts: comments that contradict each other, or that another
-   comment's change would make moot. End with how to go on: reply
-   `approve plan` to start, or say what to change. **End your turn.**
+   comment's change would make moot. End by asking the user to approve the plan
+   or say what to change. **End your turn.**
 
    When the user answers, revise and show what changed in the plan. They may
    also reply in Neovim, so run `review.py list` again before each revision.
-   Repeat until they approve. An approval with notes ("approve plan", then "skip
-   r12") approves the plan with those changes.
+   Repeat until they approve. An answer to a question or a comment on the plan
+   is not approval; if you are unsure, ask. An approval with notes ("go ahead,
+   but skip r12") approves the plan with those changes.
 5. Decide the **target branch** of each fix as part of the plan (SHAs
    change once you restack; branch names do not):
    - If the comment says where the fix goes ("do this in the next PR", "fix
@@ -140,8 +146,9 @@ approval of the plan counts.
 
 ## Phase 3: Change
 
-Do what was agreed and nothing more. If the code turns out to need a
-materially different change, stop and take that comment back to phase 2.
+Do what was agreed (or what the `@no-approval` comment says) and nothing more.
+If the code turns out to need a materially different change, stop and take
+that comment to phase 2.
 
 6. All changes are made in **the worktree your session primarily works in**,
    wherever the comments were made. Check `git status` is clean there before
@@ -184,9 +191,9 @@ materially different change, stop and take that comment back to phase 2.
    were restacked, and test results. If comments came from review worktrees,
    note that re-running `:DiffviewStack` moves them to the new branch tips.
 
-Step 7.3 rewrites the commits of the upper branches. Approving
-the plan is the user's explicit request to do so; it does not license rewriting
-any other history (the fix commits themselves are new, never amended).
+Step 7.3 rewrites the commits of the upper branches. Approving the plan, or
+tagging a comment `@no-approval`, is the user's explicit request to do so; it
+does not license rewriting any other history (the fix commits themselves are new, never amended).
 
 ## Rules
 

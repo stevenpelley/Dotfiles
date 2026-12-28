@@ -88,13 +88,6 @@ ssh disconnects but not VM restarts).
 - `agents/claude/statusline.sh` — Claude Code status line (oh-my-bash
   `vscode` prompt + model, context, rate limits), linked by `install.sh link`
   as `~/.claude/statusline-command.sh` (`link_claude_statusline`); needs `jq`
-- `agents/claude/review-gate.py` — Claude Code hook that refuses edits during
-  the `address-review` skill until the user sends `approve plan`; registered in
-  `~/.claude/settings.json` by `install.sh link` (`link_claude_review_gate`).
-  The skill's text describes the same phases and phrases: change both together.
-  The hook must be in settings, not in the skill's frontmatter, whose hooks are
-  lost when a session is resumed. Its registered command must keep the "script
-  exists" check (python3 exits 2 for a missing file, which blocks every call)
 - `config/zellij` — Zellij config
 - `config/ghostty` — Ghostty terminal config
 - `config/herdr-app` — the Herdr app's home (`~/.config/herdr-app`). Herdr
@@ -122,8 +115,6 @@ ssh disconnects but not VM restarts).
   - agent_review: script a temp repo + `DiffviewOpen` headless; wait for
     `view.cur_layout:is_files_loaded()` and invoke the float's `<C-S>`
     buffer-map callback to submit (diffview loads asynchronously)
-  - review gate: `python3 agents/claude/test_review_gate.py`; for the
-    registration, run `link_claude_review_gate` with `HOME` pointed at a temp dir
   - skill/instruction links: run `link_agent_skills` and
     `link_agent_instructions` with `HOME` pointed at a temp dir
   - mcpcli: `uv run --no-project python -m py_compile` on `mcpcli.py`, and

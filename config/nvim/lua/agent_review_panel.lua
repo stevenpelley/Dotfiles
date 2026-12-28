@@ -5,6 +5,8 @@
 -- right. Jumping to a comment finds the open diffview tab and file that show
 -- it, moves there, and takes the panel along. While the panel is open the
 -- comment files are polled, so the agent's replies appear by themselves.
+-- Replies are written in a third window under the thread, a normal split, so
+-- that you can leave it to look at code and come back.
 --
 -- Comments are the ones recorded by agent_review.lua, for the repositories of
 -- the open diffview tabs, the file the panel was opened from, and the cwd.
@@ -14,7 +16,10 @@ local M = {}
 local api = vim.api
 local ns = api.nvim_create_namespace("agent_review_panel")
 
-local HEIGHT = 14
+local HEIGHT = 14 -- at first; then what the user made it
+local MIN_HEIGHT = 5
+local RESIZE_STEP = 5
+local REPLY_HEIGHT = 5
 local POLL_MS = 1000 -- polled, not watched: works when another machine writes the files
 local OPEN_TIMEOUT_MS = 10000
 
@@ -40,6 +45,10 @@ local state = {
   rows = {}, ---@type table<integer, AgentReviewItem> list line -> comment
   polled = {}, ---@type table<string, string> directory -> fingerprint of what is shown
   timer = nil, ---@type uv.uv_timer_t?
+  height = HEIGHT,
+  drafts = {}, ---@type table<string, integer> comment id -> buffer of an unsent reply
+  reply = nil, ---@type string? id of the comment whose draft is shown
+  origin = nil, ---@type integer? window to go back to from the reply
   jump = 0, -- counts jumps, so a newer one cancels a slower older one
 }
 
@@ -238,13 +247,45 @@ function M.render()
   start_polling()
 end
 
--- The buffers of the panel's windows.
-local function panel_bufs()
-  return { state.list_buf, state.thread_buf }
+-- The buffer of an unsent reply, unless it was discarded, e.g. with :bw!.
+local function draft_of(id)
+  local buf = state.drafts[id]
+  if buf and not api.nvim_buf_is_loaded(buf) then
+    state.drafts[id] = nil
+    return nil
+  end
+  return buf
 end
 
+-- The buffers of the panel's windows: list, thread, and the reply if shown.
+local function panel_bufs()
+  local bufs = { state.list_buf, state.thread_buf }
+  table.insert(bufs, draft_of(state.reply))
+  return bufs
+end
+
+-- Remember the height, also if it was changed with <C-w> commands.
+local function save_height()
+  local list = wins_of(state.list_buf)[1]
+  if list then
+    state.height = math.max(api.nvim_win_get_height(list), MIN_HEIGHT)
+  end
+end
+
+local function resize(by)
+  local list = wins_of(state.list_buf, api.nvim_get_current_tabpage())[1]
+  if list then
+    api.nvim_win_set_height(list, math.max(api.nvim_win_get_height(list) + by, MIN_HEIGHT))
+    save_height()
+  end
+end
+
+--- Close the panel. Unsent replies are kept: `r` on the comment shows them again.
 function M.close()
-  for _, buf in ipairs(panel_bufs()) do
+  save_height()
+  local bufs = panel_bufs()
+  state.reply = nil
+  for _, buf in ipairs(bufs) do
     for _, w in ipairs(wins_of(buf)) do
       pcall(api.nvim_win_close, w, true)
     end
@@ -269,12 +310,14 @@ local function make_buf(name)
     end
   end
   map("<CR>", "jump to the code", on_selected(function(item) M.jump(item) end))
-  map("r", "reply (reopens)", on_selected(function(item) core().reply_to(item.c, item.store) end))
+  map("r", "reply (reopens)", on_selected(function(item) M.reply(item) end))
   map("x", "toggle resolved", on_selected(function(item) core().toggle(item.c, item.store) end))
   map("a", "show or hide closed comments", function()
     state.all = not state.all
     M.render()
   end)
+  map("+", "enlarge the panel", function() resize(RESIZE_STEP) end)
+  map("-", "shrink the panel", function() resize(-RESIZE_STEP) end)
   map("q", "close the panel", M.close)
   return buf
 end
@@ -317,9 +360,10 @@ local function show()
   ensure_bufs()
   local tab = api.nvim_get_current_tabpage()
   local list, thread = wins_of(state.list_buf, tab)[1], wins_of(state.thread_buf, tab)[1]
+  save_height()
   if not list then
-    list = api.nvim_open_win(state.list_buf, false, { split = "below", win = -1, height = HEIGHT })
-    set_win_options(list, " Comments%<   <CR> jump · r reply · x resolve · a all · q close")
+    list = api.nvim_open_win(state.list_buf, false, { split = "below", win = -1, height = state.height })
+    set_win_options(list, " Comments%<   <CR> jump · r reply · x resolve · a all · +/- size · q close")
     vim.wo[list].wrap = false
     vim.wo[list].cursorline = true
   end
@@ -334,6 +378,16 @@ local function show()
     vim.wo[thread].linebreak = true
     shown_thread = nil
   end
+  local draft = draft_of(state.reply)
+  local reply = draft and wins_of(draft, tab)[1]
+  if draft and not reply then
+    reply = api.nvim_open_win(draft, false, { split = "below", win = thread, height = REPLY_HEIGHT })
+    set_win_options(reply, " Reply to " .. state.reply .. "   <C-s> or :w send · q hide, keeping the text")
+    vim.wo[reply].wrap = true
+    vim.wo[reply].linebreak = true
+    api.nvim_win_set_height(list, state.height) -- the split made the whole panel taller
+    api.nvim_win_set_height(reply, REPLY_HEIGHT)
+  end
   for _, buf in ipairs(panel_bufs()) do
     for _, w in ipairs(wins_of(buf)) do
       if api.nvim_win_get_tabpage(w) ~= tab then
@@ -341,7 +395,56 @@ local function show()
       end
     end
   end
-  return list
+  return list, reply
+end
+
+--- Write a reply to a comment in a split under its thread. Until it is sent,
+--- its text is kept, also while another comment's reply is shown instead.
+---@param item AgentReviewItem
+function M.reply(item)
+  local id = item.c.id
+  if not vim.tbl_contains(vim.tbl_values(state.drafts), api.nvim_get_current_buf()) then
+    state.origin = api.nvim_get_current_win()
+  end
+  if state.reply ~= id then
+    for _, w in ipairs(wins_of(draft_of(state.reply))) do
+      pcall(api.nvim_win_close, w, true)
+    end
+  end
+  local buf = draft_of(id)
+  if not buf then
+    local function hide()
+      state.reply = nil
+      for _, w in ipairs(wins_of(buf)) do
+        pcall(api.nvim_win_close, w, true)
+      end
+      local origin = state.origin
+      if origin and api.nvim_win_is_valid(origin)
+        and api.nvim_win_get_tabpage(origin) == api.nvim_get_current_tabpage() then
+        api.nvim_set_current_win(origin)
+      end
+    end
+    buf = core().input_buffer(nil, function()
+      hide()
+      state.drafts[id] = nil
+      if api.nvim_buf_is_valid(buf) then
+        api.nvim_buf_delete(buf, { force = true })
+      end
+    end, function(text) return core().add_reply(item.c, item.store, text) end)
+    vim.bo[buf].bufhidden = "hide"
+    vim.keymap.set("n", "q", hide, { buffer = buf, nowait = true, desc = "Hide, keeping the text" })
+    state.drafts[id] = buf
+  end
+  state.reply, state.cur, state.top = id, id, item.top
+  if item.c.status ~= "open" then
+    state.all = true -- else the panel could not show it
+  end
+  local _, win = show()
+  M.render()
+  api.nvim_set_current_win(win)
+  if vim.trim(table.concat(api.nvim_buf_get_lines(buf, 0, -1, false))) == "" then
+    vim.cmd("startinsert")
+  end
 end
 
 --- Open the panel in the current tab and focus it. all: closed comments too.

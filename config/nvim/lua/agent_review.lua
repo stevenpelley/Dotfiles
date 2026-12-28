@@ -388,7 +388,8 @@ end
 -- close() and then on_submit(text). If that raises an error or returns false,
 -- the text goes to the unnamed register, so it is never lost. The buffer is
 -- "acwrite", so writing it runs BufWriteCmd (the save) instead of touching a
--- file, and :q on unsaved text warns (E37).
+-- file, and :q on unsaved text warns (E37). Writing it from another window, with
+-- :wa or :wqa, does not send it: it may be half-written.
 local function input_buffer(initial, close, on_submit)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].buftype = "acwrite"
@@ -426,9 +427,22 @@ local function input_buffer(initial, close, on_submit)
     vim.bo[buf].modified = false
     run(function() finish(lines) end)
   end
+  -- tracked here, because :wa makes each buffer current while it writes it (but
+  -- without these events)
+  local focused = false
+  api.nvim_create_autocmd({ "BufEnter", "BufLeave" }, {
+    buffer = buf,
+    callback = function(ev) focused = ev.event == "BufEnter" end,
+  })
   api.nvim_create_autocmd("BufWriteCmd", {
     buffer = buf,
-    callback = function() submit(vim.schedule) end,
+    callback = function()
+      if focused then
+        submit(vim.schedule)
+      else
+        vim.notify("review: a reply you have not sent stays unsent", vim.log.levels.WARN)
+      end
+    end,
   })
   vim.keymap.set({ "n", "i" }, "<C-s>", function()
     submit(function(fn) fn() end)
@@ -769,10 +783,6 @@ local function add_reply(c, store, body)
   return saved
 end
 
-local function reply_to(c, store)
-  input("Reply to " .. c.id, nil, function(body) return add_reply(c, store, body) end)
-end
-
 local function toggle(c, store)
   -- what the user saw decides, even if the agent has changed it since
   local closing = c.status == "open"
@@ -780,9 +790,12 @@ local function toggle(c, store)
   M.refresh()
 end
 
---- Reply to a comment (e.g. answering an agent's question); reopens it.
+--- Reply to a comment (e.g. answering an agent's question), in the panel;
+--- reopens it.
 function M.reply()
-  with_comment_at_cursor(reply_to)
+  with_comment_at_cursor(function(c, store)
+    require("agent_review_panel").reply({ c = c, store = store, top = locate().top })
+  end)
 end
 
 function M.toggle_resolved()
@@ -841,7 +854,8 @@ M._core = {
   anchor = anchor,
   first_line = first_line,
   thread_lines = thread_lines,
-  reply_to = reply_to,
+  add_reply = add_reply,
+  input_buffer = input_buffer,
   toggle = toggle,
 }
 

@@ -57,7 +57,10 @@ ssh disconnects but not VM restarts).
   by a rename. It also appends every change to a permanent log, described
   there. The log holds code and comments from private repositories: never
   commit any of it. `agent_review_talk.lua` runs `claude` for the live conversation
-  about tags
+  about tags. `agent_review_read.lua` shows the reading lists that
+  `agents/skills/reading-list/scripts/reading_list.py` writes: change both
+  together. That script imports `review.py` from the `address-review` skill next
+  to it
 - `config/nvim/lua/diffview_stack.lua` — `:DiffviewStack`, one diffview tab
   per branch of a PR stack, each in its own detached review worktree under
   `~/.cache/nvim/diffview-stack/` (see `config/nvim/README.md`). Comments

@@ -156,6 +156,8 @@ A tag you can write in a comment or reply:
 | `<leader>re` / `rx` / `rd` | edit / toggle resolved / delete |
 | `<leader>rl` / `rL` · `:ReviewList[!]` | comments panel: open / all comments, and the thread of the selected one |
 | `:ReviewGo <id>` | jump to a comment's code in its diff, and show its thread; the agent prints this command with each comment. Type `:`, then paste |
+| `<leader>ro` · `:ReviewRead` | reading lists: what to read, in the agent's order (see [below](#reading-lists)) |
+| `]s` / `[s` | jump to the next / previous stop of the reading list |
 | `<leader>fR` | discover: telescope list of all review keymaps (`<CR>` runs one); also `<leader>r` + pause for the which-key menu, `<leader>ft` → "Review" for the commands |
 
 Commented lines get a `◆` sign (`◇` once resolved) and the first line of the
@@ -235,6 +237,43 @@ nvim, then review its changes with `:DiffviewOpen` (or `<leader>gg` in
 lazygit). `:Inspect` with the cursor on a token shows exactly what is coloring
 it and why. `:h index` lists every built-in key; plugins document themselves
 under `:h <plugin>`.
+
+### Reading lists
+
+Ask the agent to "write a reading list" for a branch or stack (the `reading-list`
+skill), then open the diffs with `:DiffviewStack` and press `<leader>ro`. The left
+side of the panel then shows, for each PR, the places to look at in the order the
+agent suggests, and the right side its summary of the PR or its note on the
+selected stop:
+
+```
+feat-orders  1 of 3 read
+✓  1 TYPES order.py:12  Order has a status and a cancelled flag, which can disagree
+   2 DATA  order_repo.py:8  save() overwrites the row without checking its version  ← 1
+   3 SKIM  old_orders.py:1  deleted; nothing imports it any more
+  Left out by the agent
+     config.py:40  line 40
+```
+
+`]s` / `[s` work from the code and go on to the next PR after the last stop. `<CR>`
+in the panel jumps to any stop, or on a PR's name to where you were in it.
+`← 1` means that it relates to stop 1. If you tag or reply while reading, the
+thread takes the right side and the list stays; `<leader>rl` switches back to the
+comments.
+
+- **"Left out by the agent" is computed from the diff**, not written by the agent:
+  one row for each file with changed lines that no stop covers.
+- A list is for one commit. After the branch changes, its stops are found by their
+  code, like comments, but newer changes are not in it; the panel says so. A new
+  list replaces it, and shows up by itself.
+- Lists are only shown for diffs between commits, such as `:DiffviewStack` or
+  `:DiffviewOpen main...feature`, not for uncommitted changes.
+- Every jump to a stop goes into the log. `reading_list.py log` (in
+  `~/Dotfiles/agents/skills/reading-list/scripts`) shows how much of each list
+  you read, in which order, and what you skipped. For a note about a list, write
+  a comment with `@workflow-feedback`.
+- With `spell` on and no list for the open diffs, `]s` / `[s` keep their usual
+  meaning.
 
 ## Reviewing a PR stack
 

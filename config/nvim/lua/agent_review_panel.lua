@@ -1,10 +1,15 @@
--- The review comments panel (:ReviewList, <leader>rl) and :ReviewGo <id>.
+-- The review panel (:ReviewList, <leader>rl; :ReviewRead, <leader>ro), ]s / [s and
+-- :ReviewGo <id>.
 --
--- Two windows along the bottom of the tab: the comments on the left, those
--- waiting for your answer first, and the thread of the selected one on the
--- right. Jumping to a comment finds the open diffview tab and file that show
--- it, moves there, and takes the panel along. While the panel is open the
--- comment files are polled, so the agent's replies appear by themselves.
+-- Two windows along the bottom of the tab. The left one lists the comments, those
+-- waiting for your answer first, or the stops of the reading lists
+-- (agent_review_read.lua). The right one shows the thread of the selected comment,
+-- or what the agent says about the selected stop. Tagging code while reading
+-- shows the thread on the right and leaves the reading list on the left.
+--
+-- Jumping to a comment finds the open diffview tab and file that show it, moves
+-- there, and takes the panel along. While the panel is open the comment files are
+-- polled, so the agent's replies appear by themselves.
 -- Comments and replies are written in a third window under the thread, a normal
 -- split, so that you can leave it to look at code and come back. A thread that is
 -- live always has it, ready to go on with the discussion.
@@ -30,11 +35,15 @@ local function core()
   return require("agent_review")._core
 end
 
+local reading = require("agent_review_read")
+
 ---@class AgentReviewItem
 ---@field c table the comment
 ---@field store string
 ---@field top string a worktree of its repository
 ---@field target? AgentReviewTarget
+---@field stop? integer it is this stop of a reading list, not a comment
+---@field list? AgentReviewList
 
 ---@class AgentReviewDraft
 ---@field buf integer
@@ -48,11 +57,13 @@ end
 local state = {
   list_buf = nil, ---@type integer?
   thread_buf = nil, ---@type integer?
+  mode = "comments", ---@type "comments"|"stops" what the left window lists
   all = false,
   top = nil, ---@type string? repository the panel was opened from
-  cur = nil, ---@type string? id of the selected comment
-  items = {}, ---@type table<string, AgentReviewItem> every comment, by id
-  rows = {}, ---@type table<integer, AgentReviewItem> list line -> comment
+  cur = nil, ---@type string? id of the comment or stop shown on the right
+  stop = nil, ---@type string? id of the stop selected in the reading list
+  items = {}, ---@type table<string, AgentReviewItem> every comment and stop, by id
+  rows = {}, ---@type table<integer, AgentReviewItem> list line -> comment or stop
   polled = {}, ---@type table<string, string> directory -> fingerprint of what is shown
   timer = nil, ---@type uv.uv_timer_t?
   height = HEIGHT,
@@ -154,6 +165,11 @@ local function selected()
   return state.items[state.cur]
 end
 
+-- The id whose row the cursor is on in the left window.
+local function row_id()
+  return state.mode == "stops" and state.stop or state.cur
+end
+
 local function has_row(id)
   for _, item in pairs(state.rows) do
     if item.c.id == id then
@@ -178,9 +194,17 @@ end
 local shown_thread
 local function render_thread()
   local item = selected()
-  local lines = item and core().thread_lines(item.c) or { "No review comments." }
+  local lines
+  if not item then
+    lines = state.mode == "stops" and {} or { "No review comments." }
+  elseif item.stop then
+    lines = reading.detail(item)
+  else
+    lines = core().thread_lines(item.c)
+  end
   for _, w in ipairs(wins_of(state.thread_buf)) do
-    api.nvim_set_option_value("winbar", thread_bar(item and item.c), { win = w, scope = "local" })
+    local bar = item and item.stop and " Stop" or thread_bar(item and item.c)
+    api.nvim_set_option_value("winbar", bar, { win = w, scope = "local" })
   end
   local length = #lines
   local status = item and require("agent_review_talk").status(item.c.id)
@@ -203,8 +227,8 @@ local function render_thread()
   end
 end
 
--- The rows of the left window: lines, highlights { row, first col, group, end col },
--- and the item of each line.
+-- The rows of the left window, as reading.rows: lines, highlights { row, first col,
+-- group, end col }, and the item of each line.
 local function comment_rows(items)
   local shown = diffs.shown_files()
   local groups = vim.tbl_map(function() return {} end, GROUPS)
@@ -252,6 +276,26 @@ local function comment_rows(items)
   return lines, marks, rows
 end
 
+local function stop_rows(lists)
+  if #lists == 0 then
+    return { "No diff of commits is open. Run :DiffviewStack first." }, {}, {}
+  end
+  if not vim.iter(lists):any(function(l) return l.data end) then
+    return { "No reading list for the open diffs. Ask the agent to write one." }, {}, {}
+  end
+  return reading.rows(lists)
+end
+
+-- The winbar of the left window.
+local function title(items)
+  if state.mode == "comments" then
+    return " Comments%<   <CR> jump · r reply · L live/approve · x resolve · a all · +/- size · q close"
+  end
+  local waiting = #vim.tbl_filter(function(item) return group_of(item.c) == 1 end, items)
+  return " Reading list%<   <CR> jump · ]s/[s next/previous · +/- size · q close"
+    .. (waiting > 0 and string.format(" · %d comment%s waiting for you", waiting, waiting == 1 and "" or "s") or "")
+end
+
 local show_reply_box -- with the drafts, below
 
 --- Redraw the panel, if it is open.
@@ -267,12 +311,28 @@ function M.render()
     state.items[item.c.id] = item
   end
   local lines, marks
-  lines, marks, state.rows = comment_rows(items)
+  if state.mode == "stops" then
+    for _, store in ipairs(vim.tbl_keys(state.polled)) do -- a new list appears by itself
+      local dir = reading.dir(store)
+      state.polled[dir] = core().fingerprint(dir)
+    end
+    lines, marks, state.rows = stop_rows(reading.lists(diffs.views()))
+    for _, item in pairs(state.rows) do
+      state.items[item.c.id] = item
+    end
+  else
+    lines, marks, state.rows = comment_rows(items)
+  end
   local first
   for i = #lines, 1, -1 do
     first = state.rows[i] and state.rows[i].c.id or first
   end
-  state.cur = has_row(state.cur) and state.cur or first
+  if state.mode == "comments" then
+    state.cur = has_row(state.cur) and state.cur or first
+  else
+    state.stop = has_row(state.stop) and state.stop or first
+    state.cur = selected() and state.cur or state.stop
+  end
 
   set_lines(state.list_buf, lines)
   api.nvim_buf_clear_namespace(state.list_buf, ns, 0, -1)
@@ -280,8 +340,9 @@ function M.render()
     api.nvim_buf_set_extmark(state.list_buf, ns, m[1], m[2], { end_col = m[4] or #lines[m[1] + 1], hl_group = m[3] })
   end
   for _, w in ipairs(wins_of(state.list_buf)) do
+    api.nvim_set_option_value("winbar", title(items), { win = w, scope = "local" })
     for row, item in pairs(state.rows) do
-      if item.c.id == state.cur then
+      if item.c.id == row_id() then
         pcall(api.nvim_win_set_cursor, w, { row, 0 })
       end
     end
@@ -359,16 +420,25 @@ local function make_buf(name)
   local function on_selected(fn)
     return function()
       local item = selected()
-      if item then
+      if item and not item.stop then
         fn(item)
       end
     end
   end
-  map("<CR>", "jump to the code", on_selected(function(item) M.jump(item) end))
+  map("<CR>", "jump to the code", function()
+    -- in the list, the row; it may not be what the right window shows
+    local item = state.items[buf == state.list_buf and row_id() or state.cur]
+    if item then
+      M.jump(item)
+    end
+  end)
   map("r", "reply (reopens)", on_selected(function(item) M.reply(item) end))
   map("L", "discuss live or approve", on_selected(function(item) core().toggle_approved(item.c, item.store) end))
   map("x", "toggle resolved", on_selected(function(item) core().toggle(item.c, item.store) end))
   map("a", "show or hide closed comments", function()
+    if state.mode ~= "comments" then
+      return
+    end
     state.all = not state.all
     M.render()
   end)
@@ -385,8 +455,11 @@ local function ensure_bufs()
       buffer = state.list_buf,
       callback = function()
         local item = state.rows[api.nvim_win_get_cursor(0)[1]]
-        if item and item.c.id ~= state.cur then
+        -- entering the window also gets here: only a move to another row counts,
+        -- so that a thread shown next to the reading list stays
+        if item and item.c.id ~= row_id() then
           state.cur = item.c.id
+          state.stop = item.stop and item.c.id or state.stop
           render_thread()
           show_reply_box()
         end
@@ -446,7 +519,7 @@ local function show()
   save_height()
   if not list then
     list = api.nvim_open_win(state.list_buf, false, { split = "below", win = -1, height = state.height })
-    set_win_options(list, " Comments%<   <CR> jump · r reply · L live/approve · x resolve · a all · +/- size · q close")
+    set_win_options(list, "") -- render() sets the winbars of both
     vim.wo[list].wrap = false
     vim.wo[list].cursorline = true
   end
@@ -456,7 +529,7 @@ local function show()
       win = list,
       width = math.floor(vim.o.columns / 2),
     })
-    set_win_options(thread, " Thread")
+    set_win_options(thread, "")
     vim.wo[thread].wrap = true
     vim.wo[thread].linebreak = true
     shown_thread = nil
@@ -571,7 +644,7 @@ function show_reply_box()
   end
   local item = selected()
   local key
-  if item then
+  if item and not item.stop then
     local draft = draft_of("reply " .. item.c.id)
     local live = item.c.status == "open" and not core().is_approved(item.c)
     if live or draft and (draft.asked or not is_empty(draft.buf)) then
@@ -665,14 +738,25 @@ function M.comment(at, title, submit)
   end)
 end
 
---- Open the panel in the current tab and focus it. all: closed comments too.
-function M.open(all)
+local function open(mode)
   local loc = core().locate()
   state.top = loc and loc.top or state.top
-  state.all = all
+  state.mode = mode
   local list = show()
   api.nvim_set_current_win(list)
   M.render()
+end
+
+--- Open the comments in the current tab and focus them. all: closed ones too.
+function M.open(all)
+  state.all = all
+  open("comments")
+end
+
+--- Open the reading lists of the open diffs, and focus them.
+function M.open_stops()
+  state.cur = state.stop
+  open("stops")
 end
 
 --- Take the open panel along to the current tab, if that shows a diff too. In
@@ -703,7 +787,7 @@ local function put_cursor(win, item)
 end
 
 local function report(item, how, row)
-  local id, warn = item.c.id, vim.log.levels.WARN
+  local id, warn = item.stop and "stop " .. item.stop or item.c.id, vim.log.levels.WARN
   if how == "gone" then
     vim.notify(string.format("review: the code of %s has changed; this is its old line number, %d", id, row), warn)
   elseif how == "ambiguous" then
@@ -728,16 +812,32 @@ local function open_file(item)
   return true
 end
 
---- Go to a comment's code in its diff, and show its thread in the panel.
+--- Go to the code of a comment or stop in its diff, and show it in the panel.
 ---@param item AgentReviewItem
 function M.jump(item)
+  if item.stop == 0 then
+    item = reading.resume(item)
+  end
   state.jump = state.jump + 1
   local jump = state.jump
   state.cur = item.c.id
-  if item.c.status ~= "open" then
-    state.all = true -- else the panel could not show it
+  local target
+  if item.stop then
+    state.mode, state.stop = "stops", item.c.id
+    reading.set_position(item)
+    target = diffs.stop_target(item)
+    if not target then
+      vim.notify("review: " .. item.c.path .. " is not in the diff any more", vim.log.levels.WARN)
+      show()
+      M.render()
+      return
+    end
+  else
+    if item.c.status ~= "open" then
+      state.all = true -- else the panel could not show it
+    end
+    target = diffs.target_for(item.c, item.store, diffs.shown_files(), true)
   end
-  local target = diffs.target_for(item.c, item.store, diffs.shown_files(), true)
   if not target then
     state.top = item.top
     open_file(item)
@@ -757,6 +857,9 @@ function M.jump(item)
     end
     local win = diffs.loaded_window(target)
     if win then
+      if item.stop then
+        reading.visit(item)
+      end
       show()
       M.render()
       local row, how = put_cursor(win, item)
@@ -768,6 +871,21 @@ function M.jump(item)
     end
   end
   finish()
+end
+
+--- Go to the next (by = 1) or previous (by = -1) stop of the reading lists.
+function M.step(by)
+  local last = state.stop and state.stop:match("^[^:]+")
+  local item, any = reading.step(reading.lists(diffs.views()), by, last)
+  if item then
+    M.jump(item)
+  elseif any then
+    vim.notify("review: no " .. (by > 0 and "more stops" or "stop before this one"))
+  elseif vim.wo.spell then
+    vim.cmd("normal! " .. vim.v.count1 .. (by > 0 and "]s" or "[s")) -- what the keys do otherwise
+  else
+    vim.notify("review: no reading list for the open diffs", vim.log.levels.WARN)
+  end
 end
 
 --- :ReviewGo <id>, any unique prefix.

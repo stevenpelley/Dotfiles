@@ -153,6 +153,16 @@ function M.target_for(c, store, shown, check_code)
   return best
 end
 
+--- The diff of a stop of a reading list: always in the tab its list belongs to.
+---@return AgentReviewTarget?
+function M.stop_target(item)
+  for _, f in ipairs(M.shown_files()[item.c.path] or {}) do
+    if f.view == item.list.view and f.side == item.c.side then
+      return f
+    end
+  end
+end
+
 --- The window of `target` once diffview has loaded the file into it.
 function M.loaded_window(target)
   local view = target.view

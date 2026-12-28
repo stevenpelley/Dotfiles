@@ -118,6 +118,7 @@ link_configs() {
   link_agent_skills
   link_agent_instructions
   link_claude_statusline
+  link_claude_review_gate
   install_scripts
   set_git_config
 }
@@ -189,6 +190,45 @@ link_claude_statusline() {
   else
     rm -f "$settings.tmp"
     echo "claude statusline: could not parse $settings; statusLine not added"
+    return 1
+  fi
+}
+
+# Claude Code review gate ------------------------------------------------------
+# agents/claude/review-gate.py refuses edits during the address-review skill
+# until the user replies "approve plan". It is registered as a hook in
+# ~/.claude/settings.json, merged with jq like the status line; other hooks
+# there are kept, and a re-run replaces only its own entries. The command
+# checks that the script exists: python3 exits 2 for a missing file, which
+# Claude Code reads as "refuse this tool call", so a checkout of Dotfiles
+# without it would block every edit and shell command.
+link_claude_review_gate() {
+  local claude_home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  if ! command -v claude > /dev/null && [ ! -d "$claude_home" ]; then
+    echo "Claude Code not detected; no review gate registered"
+    return 0
+  fi
+  if ! command -v jq > /dev/null; then
+    echo "claude review gate: jq not found; hook not added to settings.json"
+    return 1
+  fi
+  mkdir -p "$claude_home"
+  local settings="$claude_home/settings.json"
+  [ -s "$settings" ] || echo '{}' > "$settings"
+  local script='"$HOME/Dotfiles/agents/claude/review-gate.py"'
+  echo "Registering the address-review gate in $settings"
+  if jq --arg cmd "[ ! -f $script ] || python3 $script" '
+    def without_gate: map(.hooks |= map(select((.command // "") | contains("review-gate.py") | not)))
+      | map(select(.hooks | length > 0));
+    {type: "command", command: $cmd, timeout: 10} as $hook
+    | .hooks.UserPromptSubmit = ((.hooks.UserPromptSubmit // []) | without_gate) + [{hooks: [$hook]}]
+    | .hooks.PreToolUse = ((.hooks.PreToolUse // []) | without_gate)
+        + [{matcher: "Edit|MultiEdit|Write|NotebookEdit|Bash|Skill", hooks: [$hook]}]
+    ' "$settings" > "$settings.tmp"; then
+    cat "$settings.tmp" > "$settings" && rm "$settings.tmp"
+  else
+    rm -f "$settings.tmp"
+    echo "claude review gate: could not update $settings; hook not added"
     return 1
   fi
 }

@@ -14,9 +14,18 @@ compatibility: Requires git and python3. Comments are created by the user's Neov
 The user reviews your commits in Neovim (diffview) and records line-anchored
 comments. Each comment knows the reviewed revision, file, line range, the
 exact code, the enclosing function/class, and the commit(s) responsible for
-those lines. Your job: read them, fix each one with a new commit on the PR branch it
-belongs to, restack the branches above it, reply to each comment, and report
-back.
+those lines.
+
+This is a conversation in three phases, and nothing is edited before the
+third:
+
+1. **Answer**: respond to every question.
+2. **Agree**: show how you read each comment and what you plan to change, and
+   discuss it until the user approves.
+3. **Change**: fix each comment with a new commit on the PR branch it belongs
+   to, restack the branches above it, reply to each comment, and report back.
+
+Being asked to "address the comments" starts phase 1. It is not approval.
 
 ## Tool
 
@@ -70,21 +79,52 @@ unique prefix.
 - `replies` hold the thread. A comment reopened with a user reply is a
   follow-up to your earlier reply or fix — read the whole thread.
 
-## Workflow
+## The gate
 
-1. `review.py list`. If nothing is open, say so and stop.
+In phases 1 and 2 do not edit files, commit, switch or rebase branches, or
+close comments (`resolve`, `wontfix`). Reading, searching, running tests and
+`review.py reply` are fine.
+
+In Claude Code a hook (`review-gate.py`) enforces this from the moment the
+skill starts: edits and commands that change a repository are refused until
+the user sends a message whose first line is `approve plan`. Only the user can
+send it. If a call is refused, don't look for another way to do the same thing;
+finish the answer or plan and end your turn. Harnesses without the hook have
+no such check, so wait for the user's approval all the same. There, any clear
+approval of the plan counts.
+
+`cancel review` removes the gate without approving anything.
+
+## Phase 1: Answer
+
+1. `review.py list`. If nothing is open, say so and stop (the user sends
+   `cancel review` to go back to ordinary work).
 2. Understand the stack: `git log --oneline --decorate --graph <trunk>..<top>`
-   for the top branch of the stack. All changes below are made in **the
-   worktree your session primarily works in**, wherever the comments were
-   made. Check `git status` is clean there before touching branches; never
-   discard user changes.
-3. Triage every comment before editing:
-   - clear change request → fix it;
-   - question, or ambiguous/contested request → `reply` (comment stays open)
-     instead of guessing; do not make a change you are unsure the user wants;
-   - you disagree → `reply` with reasoning, or `wontfix` only if the comment
-     itself invites that judgment.
-4. Decide the **target branch** of each fix, before changing anything (SHAs
+   for the top branch of the stack, and read the code each comment is about.
+3. Answer every question, including one inside a change request ("why this
+   way? it seems too indirect"). Say what the code does and why, from the code
+   and its history; if the reason is not recorded or you don't know, say that.
+   Answer in your message, and with `reply` so it shows next to the code.
+   Work out what the user means; do not argue for the current design.
+
+## Phase 2: Agree
+
+4. In the same message as the answers, present the plan. For every open
+   comment, by id:
+   - how you read it, in one sentence;
+   - the change you will make and the branch it goes on (step 5), or "no
+     change" for a question you answered, or your reasoning if you disagree;
+   - anything ambiguous, as a question with the reading you would pick.
+
+   Then list conflicts: comments that contradict each other, or that another
+   comment's change would make moot. End with how to go on: reply
+   `approve plan` to start, or say what to change. **End your turn.**
+
+   When the user answers, revise and show what changed in the plan. They may
+   also reply in Neovim, so run `review.py list` again before each revision.
+   Repeat until they approve. An approval with notes ("approve plan", then "skip
+   r12") approves the plan with those changes.
+5. Decide the **target branch** of each fix as part of the plan (SHAs
    change once you restack; branch names do not):
    - If the comment says where the fix goes ("do this in the next PR", "fix
      in branch X", "separate commit on top"), follow the comment.
@@ -97,7 +137,16 @@ unique prefix.
    - `UNCOMMITTED` in your worktree → no branch; edit the working tree and
      leave it uncommitted. In another worktree → the PR branch owning
      `head_sha` (see above).
-5. Work **bottom-up**, one target branch at a time, starting with the branch
+
+## Phase 3: Change
+
+Do what was agreed and nothing more. If the code turns out to need a
+materially different change, stop and take that comment back to phase 2.
+
+6. All changes are made in **the worktree your session primarily works in**,
+   wherever the comments were made. Check `git status` is clean there before
+   touching branches; never discard user changes.
+7. Work **bottom-up**, one target branch at a time, starting with the branch
    closest to the trunk (so each fix commit is never rewritten by a later
    restack):
    1. `git switch <target-branch>`.
@@ -122,20 +171,22 @@ unique prefix.
       conflicts, resolve only if the resolution is obvious
       and mechanical; otherwise `git rebase --abort` and report.
    4. Rerun tests on the upper branches if the fix could affect them.
-6. Reply on every comment you handled: `resolve <id> -m "<what changed, where>"
+8. Reply on every comment you handled: `resolve <id> -m "<what changed, where>"
    --commit <fix-sha>`. Keep replies short and specific — the user reads
-   them in Neovim next to the code.
-7. Never push unless asked; restacked branches that were already pushed need
+   them in Neovim next to the code. Leave a comment open if the user still has
+   to decide something; close an answered question only if they were satisfied.
+   `wontfix` only what the user agreed not to do.
+9. Never push unless asked; restacked branches that were already pushed need
    a force-push the user must request. Return to the branch the user had
    checked out.
-8. Report: per comment, one line — id, file/context, what you did (fixed in
-   `<sha>` on `<branch>`, replied with a question, won't fix), which branches
+10. Report: per comment, one line — id, file/context, what you did (fixed in
+   `<sha>` on `<branch>`, answered, left open, won't fix), which branches
    were restacked, and test results. If comments came from review worktrees,
    note that re-running `:DiffviewStack` moves them to the new branch tips.
 
-Step 5.3 rewrites the commits of the upper branches. Running this skill is
-the user's explicit request to do so; it does not license rewriting any
-other history (the fix commits themselves are new, never amended).
+Step 7.3 rewrites the commits of the upper branches. Approving
+the plan is the user's explicit request to do so; it does not license rewriting
+any other history (the fix commits themselves are new, never amended).
 
 ## Rules
 

@@ -125,9 +125,13 @@ viewed, side, path, line range, the code itself, the enclosing
 function/class (treesitter) and the commits that introduced those lines (git
 blame), so a whole PR stack can be reviewed in one diff. Then tell the agent
 "I've reviewed, address the comments" — the `address-review` skill
-(`~/Dotfiles/agents/skills`) reads them, adds a fix commit to the PR branch
-each comment belongs to (unless the comment says otherwise), restacks the
-branches above it, and replies to each comment.
+(`~/Dotfiles/agents/skills`) reads them, answers your questions and presents a
+plan. Discuss it, in the session or with `<leader>rr`, then reply `approve plan`
+(notes can follow on the next lines). Only then does it add a fix commit to the
+PR branch each comment belongs to (unless the comment says otherwise), restack
+the branches above it, and reply to each comment. In Claude Code a hook
+(`agents/claude/review-gate.py`) refuses edits until you approve; `cancel
+review` drops the gate.
 
 | Keys / command | Action |
 |---|---|

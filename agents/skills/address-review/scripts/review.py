@@ -439,7 +439,8 @@ def render_thread(c: dict) -> list[str]:
     out.extend(f"  {line}" for line in (c.get("body") or "").splitlines())
     for r in c.get("replies") or []:
         fixed = f", fix {short(r['commit'])}" if r.get("commit") else ""
-        out.append(f"reply from {r.get('by', '?')} ({r.get('at', '')}{fixed}):")
+        by = r.get("by", "?") + (", live" if r.get("live") else "")
+        out.append(f"reply from {by} ({r.get('at', '')}{fixed}):")
         out.extend(f"  {line}" for line in (r.get("body") or "").splitlines())
     return out
 

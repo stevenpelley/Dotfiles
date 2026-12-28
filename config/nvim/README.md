@@ -141,7 +141,7 @@ Tags you can write in a comment or reply:
 | Keys / command | Action |
 |---|---|
 | `<leader>rc` (normal / visual) · `:ReviewComment` | comment on line / selection, written in the panel at the bottom: `<C-s>`, `:w` or `ZZ` saves, `q` hides it |
-| `<leader>rt` (normal / visual) · `:ReviewTag [name]` | tag the line / selection from a menu, one key: `c` too complex, `i` too indirect, `x` needs explanation, `w` why this way?, `p` wrong place. Saved at once |
+| `<leader>rt` (normal / visual) · `:ReviewTag [name]` | tag the line / selection from a menu, one key: `c` too complex, `i` too indirect, `x` needs explanation, `w` why this way?, `p` wrong place. Saved at once, then answered in the panel (see below) |
 | `<leader>rs` · `:ReviewShow` | show the thread (incl. agent replies) |
 | `<leader>rr` · `:ReviewReply` | reply (reopens the comment), in a split under its thread in the panel |
 | `<leader>re` / `rx` / `rd` | edit / toggle resolved / delete |
@@ -158,9 +158,28 @@ clone at once, such as two sandboxes and their host: each adds to its own file. 
 revision is shown again.
 
 A tag is an ordinary comment that says no more than its label, for when stopping
-to write would break your reading. The agent treats it as something to discuss:
-it says what it thinks you mean and what it would do. To say more yourself, edit
-it or reply.
+to write would break your reading. The panel opens, your cursor stays in the
+code, and within some seconds an agent says in the thread what it thinks you
+mean and what it would change (`lua/agent_review_talk.lua`). Go on reading, tag
+more, or reply with `r` in the panel. Once you agree, it answers "Agreed: " and
+the comment in full, which `address-review` later works from. You can also leave
+a tag undiscussed: `address-review` brings it up.
+
+- The agent is Claude Code, run by nvim in the background. It is a fork of the
+  session that wrote the code, so it knows the reasons behind it. nvim finds
+  that session by searching `~/.claude/projects` for the commits. If none is
+  found, or it is large and its prompt cache has expired (idle for 55 minutes
+  and over 100k tokens), a new session reads the code instead.
+- It can read but not edit: the file tools are denied, and of git it only gets
+  commands that read. Commands that your own Claude Code settings allow without
+  asking are allowed here too. Your own session is not touched, and the fork is
+  not saved.
+- If you edit a tag's comment, the agent answers the new text.
+- Each tag and reply is a model call. `require("agent_review").setup({ live =
+  false })` turns this off; without `claude` on the PATH it is off too. Tags are
+  then only saved.
+- Only threads of tags are live. Replies elsewhere, or after `address-review` has
+  replied in a thread, wait for `address-review`.
 
 Every change to a comment, yours or the agent's, is also appended to a log in
 `~/.local/state/agent-review/` (`$XDG_STATE_HOME` is respected), with the code and

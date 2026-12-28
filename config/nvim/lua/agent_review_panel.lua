@@ -151,6 +151,11 @@ local shown_thread
 local function render_thread()
   local item = selected()
   local lines = item and core().thread_lines(item.c) or { "No review comments." }
+  local length = #lines
+  local status = item and require("agent_review_talk").status(item.c.id)
+  if status then
+    vim.list_extend(lines, { "", "*" .. status .. "*" })
+  end
   local text = table.concat(lines, "\n")
   if text == shown_thread then
     return
@@ -161,7 +166,7 @@ local function render_thread()
   for _, w in ipairs(wins_of(state.thread_buf)) do
     local replies = item and item.c.replies or {}
     local last = replies[#replies]
-    local from = last and #lines - #vim.split(last.body or "", "\n") or 1
+    local from = last and length - #vim.split(last.body or "", "\n") or 1
     from = math.max(from, 1)
     api.nvim_win_call(w, function() vim.fn.winrestview({ lnum = from, col = 0, topline = from }) end)
   end

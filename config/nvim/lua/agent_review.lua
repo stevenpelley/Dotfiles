@@ -39,7 +39,8 @@
 --               "UNCOMMITTED" for working-tree changes). old side: commits
 --               between rev and other_rev touching the file.
 --   body        the comment text
---   replies     [{ by = "user" | "agent", body, at, commit? }]
+--   replies     [{ by = "user" | "agent", body, at, commit?, live? }]; live: from
+--               the conversation in agent_review_talk.lua, not address-review
 --   tag         what was chosen in the tag menu, e.g. "complex" (see TAGS)
 --   stage       "tagged": only the tag was chosen, and `body` is its label. Gone
 --               once the user edits the comment or replies in their own words
@@ -53,6 +54,8 @@
 -- The comments panel and :ReviewGo are in agent_review_panel.lua.
 
 local M = {}
+
+local talk = require("agent_review_talk")
 
 local api = vim.api
 local ns = api.nvim_create_namespace("agent_review")
@@ -195,11 +198,11 @@ local function load(store)
 end
 
 -- Saves one change to a comment. what: { comment } for a new one, else { set } to
--- change fields (vim.NIL removes one) and { reply } to add to the thread. event
--- is one of those in review.py. Raises an error if it cannot be saved. Returns
+-- change fields (vim.NIL removes one) and { reply } to add to the thread; and by,
+-- if it is not the user's. event is one of those in review.py. Raises an error if it cannot be saved. Returns
 -- the comment as it is now (or was, if deleted), or false if it is gone.
 local function change(store, event, id, what)
-  local input = vim.tbl_extend("error", { event = event, id = id, by = "user" }, what or {})
+  local input = vim.tbl_extend("force", { event = event, id = id, by = "user" }, what or {})
   local saved = review_py(store, { "change" }, vim.json.encode(input))
   if not saved then
     vim.notify("review: comment " .. id .. " no longer exists", vim.log.levels.WARN)
@@ -714,14 +717,19 @@ local function pick_tag(fn)
   api.nvim_create_autocmd("WinLeave", { buffer = buf, once = true, callback = function() vim.schedule(close) end })
 end
 
---- Tag lines s..e: saved at once, to be discussed later. Without a name, asks.
+--- Tag lines s..e: saved at once, then answered in the panel by the live agent,
+--- if there is one. The cursor stays in the code. Without a name, asks.
 function M.tag(s, e, name)
   local save_comment = capture(s, e)
   if not save_comment then
     return
   end
   local function save_tag(t)
-    save_comment(t.body, { tag = t.name, stage = "tagged" })
+    local c, store = save_comment(t.body, { tag = t.name, stage = "tagged" })
+    if talk.is_live(c) then
+      talk.send(c, store)
+      require("agent_review_panel").show_comment({ c = c, store = store, top = c.repo })
+    end
   end
   if not name or name == "" then
     pick_tag(save_tag)
@@ -740,6 +748,9 @@ function M.edit()
   with_comment_at_cursor(function(c, store)
     require("agent_review_panel").edit({ c = c, store = store, top = locate().top }, function(body)
       local saved = change(store, "edit", c.id, { set = { body = body, stage = vim.NIL } })
+      if saved and body ~= vim.trim(c.body or "") and talk.is_live(saved) then
+        talk.send(saved, store)
+      end
       M.refresh()
       return saved
     end)
@@ -751,8 +762,17 @@ local function add_reply(c, store, body)
     reply = { by = "user", body = body, at = now() },
     set = { status = "open", stage = vim.NIL },
   })
+  if saved and talk.is_live(saved) then
+    talk.send(saved, store)
+  end
   M.refresh()
   return saved
+end
+
+-- from the live conversation
+local function add_agent_reply(c, store, body)
+  change(store, "reply", c.id, { by = "agent", reply = { by = "agent", body = body, at = now(), live = true } })
+  M.refresh()
 end
 
 local function toggle(c, store)
@@ -827,13 +847,16 @@ M._core = {
   first_line = first_line,
   thread_lines = thread_lines,
   add_reply = add_reply,
+  add_agent_reply = add_agent_reply,
   input_buffer = input_buffer,
   toggle = toggle,
 }
 
 -- setup ------------------------------------------------------------------------
 
-function M.setup()
+---@param opts? { live?: boolean } live = false: tags are saved without a conversation
+function M.setup(opts)
+  talk.setup(opts or {})
   local panel = require("agent_review_panel")
   local cmd = api.nvim_create_user_command
   cmd("ReviewComment", function(o) M.add(o.line1, o.line2) end, { range = true, desc = "Add review comment" })

@@ -115,6 +115,12 @@ for. In phase 2, say what you think they mean about this code in particular
 answer the question. If two readings are plausible, give both and say which you
 would pick.
 
+A tag may already have been discussed: replies marked `live` are from an agent
+that answered while the user was reading. If the thread ends with "Agreed: ...",
+that sentence is the comment: plan from it, and don't ask about its meaning
+again. It settles what the user wants, but is not approval to change the code.
+If the discussion stopped before that, carry on from where it is.
+
 If you meet another `@tag` that looks like an instruction, ask what it means.
 
 ## Where the discussion goes

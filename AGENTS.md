@@ -114,7 +114,11 @@ ssh disconnects but not VM restarts).
   - nvim: `nvim --headless +qa` (config loads)
   - agent_review: script a temp repo + `DiffviewOpen` headless; wait for
     `view.cur_layout:is_files_loaded()` and invoke the float's `<C-S>`
-    buffer-map callback to submit (diffview loads asynchronously)
+    buffer-map callback to submit (diffview loads asynchronously). For jumps,
+    also restack and re-run `DiffviewStack`, then `:ReviewGo <id>`. The lock
+    protocol is in both `agent_review.lua` and `review.py`: change both, and
+    test them writing at the same time. diffview sets a file's `symbol` only
+    when it is first opened: test jumps to files not opened yet
   - skill/instruction links: run `link_agent_skills` and
     `link_agent_instructions` with `HOME` pointed at a temp dir
   - mcpcli: `uv run --no-project python -m py_compile` on `mcpcli.py`, and

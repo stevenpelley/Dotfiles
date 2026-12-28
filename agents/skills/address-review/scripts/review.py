@@ -15,6 +15,7 @@ worktree). See agent_review.lua for the schema; keep the two in sync.
     review.py reopen ID [-m TEXT]
     review.py prune                      drop resolved/wontfix comments
 
+TEXT may be - to read it from standard input, which avoids shell quoting.
 IDs may be abbreviated to any unique prefix. Run inside the repository (or
 pass --repo DIR).
 """
@@ -22,16 +23,22 @@ pass --repo DIR).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
+from collections.abc import Iterator
 
 STORE_DIR = "agent-review"
 STORE_FILE = "comments.jsonl"
 STATUSES = ("open", "resolved", "wontfix")
+LOCK_STALE_S = 5.0
+LOCK_RETRY_S = 0.02
 
 
 def git(*args: str, cwd: str | None = None) -> str | None:
@@ -60,6 +67,48 @@ def save(path: str, items: list[dict]) -> None:
         for c in items:
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
     os.replace(tmp, path)
+
+
+def read_text(path: str) -> str | None:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+@contextlib.contextmanager
+def lock(path: str) -> Iterator[None]:
+    """Hold <path>.lock around load, change and save.
+
+    Same protocol as with_lock in agent_review.lua: the file is created
+    exclusively and holds a random token. A token that has not changed for
+    LOCK_STALE_S was left by a crash. The waiter times this itself, since
+    sandboxes sharing the file may disagree about the time.
+    """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    name, token = path + ".lock", uuid.uuid4().hex
+    seen, since = None, time.monotonic()
+    while True:
+        try:
+            fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            break
+        except FileExistsError:
+            holder = read_text(name)
+            if holder != seen:
+                seen, since = holder, time.monotonic()
+            elif time.monotonic() - since > LOCK_STALE_S:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(name)
+                seen, since = None, time.monotonic()
+            time.sleep(LOCK_RETRY_S)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(token)
+    try:
+        yield
+    finally:
+        if read_text(name) == token:
+            os.unlink(name)
 
 
 def find(items: list[dict], ident: str) -> dict:
@@ -204,11 +253,11 @@ def main() -> None:
     args = p.parse_args()
 
     path = store_path(args.repo)
-    items = load(path)
 
     if args.cmd == "path":
         print(path)
     elif args.cmd == "list":
+        items = load(path)
         wanted = None if args.all else (args.status or "open")
         sel = [c for c in items if wanted is None or c.get("status") == wanted]
         if args.json:
@@ -218,24 +267,33 @@ def main() -> None:
         else:
             print("\n\n".join(render(c, args.repo) for c in sel))
     elif args.cmd == "show":
-        print(render(find(items, args.id), args.repo))
+        print(render(find(load(path), args.id), args.repo))
     elif args.cmd == "prune":
-        kept = [c for c in items if c.get("status") == "open"]
-        save(path, kept)
+        with lock(path):
+            items = load(path)
+            kept = [c for c in items if c.get("status") == "open"]
+            save(path, kept)
         print(f"pruned {len(items) - len(kept)} closed comment(s); {len(kept)} open remain")
     else:
-        c = find(items, args.id)
-        if args.message:
-            reply = {"by": args.by, "body": args.message, "at": now()}
-            commit = getattr(args, "commit", None)
-            if commit:
-                reply["commit"] = git("rev-parse", "--verify", f"{commit}^{{commit}}", cwd=args.repo) or commit
-            c.setdefault("replies", []).append(reply)
-        if args.cmd in ("resolve", "wontfix"):
-            c["status"] = "resolved" if args.cmd == "resolve" else "wontfix"
-        elif args.cmd == "reopen":
-            c["status"] = "open"
-        save(path, items)
+        message = sys.stdin.read().strip() if args.message == "-" else args.message
+        if args.message is not None and not message:
+            sys.exit("review.py: empty message")
+        commit = getattr(args, "commit", None)
+        if commit:
+            commit = git("rev-parse", "--verify", f"{commit}^{{commit}}", cwd=args.repo) or commit
+        with lock(path):
+            items = load(path)
+            c = find(items, args.id)
+            if message:
+                reply = {"by": args.by, "body": message, "at": now()}
+                if commit:
+                    reply["commit"] = commit
+                c.setdefault("replies", []).append(reply)
+            if args.cmd in ("resolve", "wontfix"):
+                c["status"] = "resolved" if args.cmd == "resolve" else "wontfix"
+            elif args.cmd == "reopen":
+                c["status"] = "open"
+            save(path, items)
         print(f"{c['id']}: {c['status']}")
 
 

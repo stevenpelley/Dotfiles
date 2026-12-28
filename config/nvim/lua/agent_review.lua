@@ -38,9 +38,16 @@
 --   body        the comment text
 --   replies     [{ by = "user" | "agent", body, at, commit? }]
 --
+-- Writers hold <store>.lock (see with_lock) while they load, change and rewrite
+-- the file, so nvim and the agent cannot drop each other's changes.
+--
 -- Signs/virtual text mark commented lines in diff and file buffers. Line
--- numbers are those of the reviewed revision; WORKTREE comments do not follow
--- later edits, and only show in the worktree (`repo`) they were made in.
+-- numbers are those of the reviewed revision. If a file has changed since, a
+-- comment is shown where its `code` is now (see anchor), or at its old line
+-- if that code is gone. WORKTREE comments only show in the worktree (`repo`)
+-- they were made in.
+--
+-- The comments panel and :ReviewGo are in agent_review_panel.lua.
 
 local M = {}
 
@@ -143,34 +150,98 @@ local function save(path, items)
   vim.fn.mkdir(vim.fs.dirname(path), "p")
   local tmp = path .. ".tmp." .. vim.uv.os_getpid()
   local f = assert(io.open(tmp, "w"))
+  local ok, err = true, nil
   for _, c in ipairs(items) do
-    f:write(encode(c), "\n")
+    if ok then
+      ok, err = f:write(encode(c), "\n")
+    end
   end
-  f:close()
+  local closed, close_err = f:close() -- a full disk may only show here
+  if not (ok and closed) then
+    os.remove(tmp)
+    error("review: cannot write " .. path .. ": " .. tostring(err or close_err))
+  end
   assert(os.rename(tmp, path))
 end
 
-local function append(path, c)
-  vim.fn.mkdir(vim.fs.dirname(path), "p")
-  local f = assert(io.open(path, "a"))
-  f:write(encode(c), "\n")
-  f:close()
+-- Runs fn holding <path>.lock, created exclusively and holding a random token.
+-- A lock whose token has not changed for LOCK_STALE_MS was left by a crash and
+-- is removed. Timed by the waiter, not by the file's mtime: sandboxes sharing
+-- the file may disagree about the time. Same protocol as review.py's lock().
+local LOCK_STALE_MS = 5000
+local LOCK_RETRY_MS = 20
+
+local function read_all(path)
+  local f = io.open(path, "r")
+  local text = f and f:read("*a")
+  if f then
+    f:close()
+  end
+  return text
 end
 
--- load-modify-save so edits made by the agent in between are preserved
-local function update(path, id, fn)
-  local items = load(path)
-  for i, c in ipairs(items) do
-    if c.id == id then
-      if fn(c) == false then
-        table.remove(items, i)
-      end
-      save(path, items)
-      return true
+local function with_lock(path, fn)
+  vim.fn.mkdir(vim.fs.dirname(path), "p")
+  local lock = path .. ".lock"
+  local token = vim.fn.sha256(vim.uv.os_getpid() .. tostring(vim.uv.hrtime()) .. tostring(math.random()))
+  local seen, waited = nil, 0
+  while true do
+    local fd, err, code = vim.uv.fs_open(lock, "wx", 420) -- 0644
+    if fd then
+      vim.uv.fs_write(fd, token)
+      vim.uv.fs_close(fd)
+      break
+    elseif code ~= "EEXIST" then
+      error("review: cannot lock " .. path .. ": " .. tostring(err))
     end
+    local holder = read_all(lock)
+    if holder ~= seen then
+      seen, waited = holder, 0
+    elseif waited >= LOCK_STALE_MS then
+      os.remove(lock)
+      seen, waited = nil, 0
+    end
+    vim.uv.sleep(LOCK_RETRY_MS)
+    waited = waited + LOCK_RETRY_MS
   end
-  vim.notify("review: comment " .. id .. " no longer exists", vim.log.levels.WARN)
-  return false
+  local ok, res = xpcall(fn, debug.traceback)
+  if read_all(lock) == token then
+    os.remove(lock)
+  end
+  if not ok then
+    error(res, 0)
+  end
+  return res
+end
+
+local function append(path, c)
+  with_lock(path, function()
+    local items = load(path)
+    table.insert(items, c)
+    save(path, items)
+  end)
+end
+
+-- fn changes the comment in place, or returns false to delete it. Returns the
+-- comment as saved (or deleted), or false if it is gone.
+local function update(path, id, fn)
+  local found = with_lock(path, function()
+    local items = load(path)
+    for i, c in ipairs(items) do
+      if c.id == id then
+        if fn(c) == false then
+          table.remove(items, i)
+        end
+        save(path, items)
+        return c
+      end
+    end
+    return false
+  end)
+  if not found then
+    vim.notify("review: comment " .. id .. " no longer exists", vim.log.levels.WARN)
+  end
+  return found
 end
 
 local function now()
@@ -350,21 +421,72 @@ end
 
 -- UI ---------------------------------------------------------------------------
 
--- Floating markdown buffer for multi-line input. <C-s>, :w, :x and ZZ save;
--- q/<Esc> cancel. The buffer is "acwrite", so writing it runs BufWriteCmd
--- (the save) instead of touching a file, and :q on unsaved text warns (E37).
-local function input(title, initial, on_submit)
+-- Markdown buffer for multi-line input. <C-s>, :w, :x and ZZ save: they call
+-- close() and then on_submit(text). If that raises an error or returns false,
+-- the text goes to the unnamed register, so it is never lost. The buffer is
+-- "acwrite", so writing it runs BufWriteCmd (the save) instead of touching a
+-- file, and :q on unsaved text warns (E37).
+local function input_buffer(initial, close, on_submit)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].buftype = "acwrite"
-  vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].swapfile = false
   -- acwrite needs a buffer name for :w
   api.nvim_buf_set_name(buf, "agent-review://" .. buf)
   vim.bo[buf].filetype = "markdown"
   api.nvim_buf_set_lines(buf, 0, -1, false, initial or {})
+  vim.bo[buf].modified = false
+
+  local done = false
+  local function finish(lines)
+    vim.cmd("stopinsert")
+    close()
+    local text = vim.trim(table.concat(lines, "\n"))
+    if text == "" then
+      vim.notify("review: empty text, nothing saved")
+      return
+    end
+    local ok, res = pcall(on_submit, text)
+    if not ok or res == false then
+      vim.fn.setreg('"', text)
+      vim.notify("review: not saved; your text is in the unnamed register (p pastes it)"
+        .. (ok and "" or "\n" .. tostring(res)), vim.log.levels.ERROR)
+    end
+  end
+  -- Take the text now; for :w close later, because :x and ZZ close the window
+  -- themselves once the write returns.
+  local function submit(run)
+    if done then
+      return
+    end
+    done = true
+    local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+    vim.bo[buf].modified = false
+    run(function() finish(lines) end)
+  end
+  api.nvim_create_autocmd("BufWriteCmd", {
+    buffer = buf,
+    callback = function() submit(vim.schedule) end,
+  })
+  vim.keymap.set({ "n", "i" }, "<C-s>", function()
+    submit(function(fn) fn() end)
+  end, { buffer = buf, desc = "Save" })
+  return buf
+end
+
+-- input_buffer in a float. q/<Esc> cancel.
+local function input(title, initial, on_submit)
+  local win
+  local function close()
+    vim.cmd("stopinsert")
+    if api.nvim_win_is_valid(win) then
+      api.nvim_win_close(win, true)
+    end
+  end
+  local buf = input_buffer(initial, close, on_submit)
+  vim.bo[buf].bufhidden = "wipe"
   local width = math.min(100, math.floor(vim.o.columns * 0.7))
   local height = math.min(14, math.floor(vim.o.lines * 0.4))
-  local win = api.nvim_open_win(buf, true, {
+  win = api.nvim_open_win(buf, true, {
     relative = "editor",
     width = width,
     height = height,
@@ -379,45 +501,6 @@ local function input(title, initial, on_submit)
   })
   vim.wo[win].wrap = true
   vim.wo[win].linebreak = true
-
-  local done = false
-  local function close()
-    done = true
-    vim.cmd("stopinsert")
-    if api.nvim_win_is_valid(win) then
-      api.nvim_win_close(win, true)
-    end
-  end
-  local function finish(lines)
-    close()
-    local text = vim.trim(table.concat(lines, "\n"))
-    if text == "" then
-      vim.notify("review: empty text, nothing saved")
-      return
-    end
-    on_submit(text)
-  end
-  local function submit()
-    if done then
-      return
-    end
-    finish(api.nvim_buf_get_lines(buf, 0, -1, false))
-  end
-  -- :w / :x / ZZ. Take the text now; close later, because :x and ZZ close
-  -- the window themselves once the write returns.
-  api.nvim_create_autocmd("BufWriteCmd", {
-    buffer = buf,
-    callback = function()
-      if done then
-        return
-      end
-      done = true
-      local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-      vim.bo[buf].modified = false
-      vim.schedule(function() finish(lines) end)
-    end,
-  })
-  vim.keymap.set({ "n", "i" }, "<C-s>", submit, { buffer = buf, desc = "Save" })
   vim.keymap.set("n", "q", close, { buffer = buf, desc = "Cancel" })
   vim.keymap.set("n", "<Esc>", close, { buffer = buf, desc = "Cancel" })
   if not initial or #initial == 0 then
@@ -429,10 +512,49 @@ local function first_line(s)
   return (s or ""):match("[^\n]*")
 end
 
-local function place(buf, c)
+-- Where comment c is in `lines` now: first line, last line (1-based), and how
+-- it was found:
+--   "same"       the code is on its original lines
+--   "moved"      the code is elsewhere, in one place
+--   "ambiguous"  the code is in several other places; this is the nearest
+--   "gone"       the code is not there; these are the original line numbers
+local function anchor(lines, c)
+  local s = c.line_start or 1
+  local len = (c.line_end or s) - s
+  local code = c.code or {}
+  local function at(row)
+    for i, text in ipairs(code) do
+      if lines[row + i - 1] ~= text then
+        return false
+      end
+    end
+    return true
+  end
+  if at(s) then
+    return s, s + len, "same"
+  end
+  local best, hits = nil, 0
+  if table.concat(code):match("%S") then
+    for row = 1, #lines - #code + 1 do
+      if at(row) then
+        hits = hits + 1
+        if not best or math.abs(row - s) < math.abs(best - s) then
+          best = row
+        end
+      end
+    end
+  end
+  if best then
+    return best, best + len, hits == 1 and "moved" or "ambiguous"
+  end
+  local n = math.max(#lines, 1)
+  return math.min(s, n), math.min(s + len, n), "gone"
+end
+
+local function place(buf, lines, c)
   local n = api.nvim_buf_line_count(buf)
-  local s = math.min(c.line_start or 1, n) - 1
-  local e = math.min(c.line_end or c.line_start or 1, n) - 1
+  local s, e = anchor(lines, c)
+  s, e = math.min(s, n) - 1, math.min(e, n) - 1
   local open = c.status == "open"
   local hl = open and "DiagnosticWarn" or "Comment"
   for row = s, e do
@@ -468,7 +590,7 @@ local function matches(c, loc)
   return true
 end
 
---- Redraw signs for every window in the current tabpage.
+--- Redraw signs for every window in the current tabpage, and the panel.
 function M.refresh()
   local loaded = {}
   for _, winid in ipairs(api.nvim_tabpage_list_wins(0)) do
@@ -478,14 +600,17 @@ function M.refresh()
       local store = store_for(loc.top)
       if store then
         loaded[store] = loaded[store] or load(store)
+        local lines
         for _, c in ipairs(loaded[store]) do
           if matches(c, loc) then
-            place(loc.buf, c)
+            lines = lines or api.nvim_buf_get_lines(loc.buf, 0, -1, false)
+            place(loc.buf, lines, c)
           end
         end
       end
     end
   end
+  require("agent_review_panel").render()
 end
 
 local function current_loc()
@@ -509,10 +634,14 @@ local function with_comment_at_cursor(fn)
     return
   end
   local line = api.nvim_win_get_cursor(0)[1]
+  local lines = api.nvim_buf_get_lines(loc.buf, 0, -1, false)
   local hits = {}
   for _, c in ipairs(load(store)) do
-    if matches(c, loc) and line >= (c.line_start or 0) and line <= (c.line_end or 0) then
-      table.insert(hits, c)
+    if matches(c, loc) then
+      local first, last = anchor(lines, c)
+      if line >= first and line <= last then
+        table.insert(hits, c)
+      end
     end
   end
   if #hits == 0 then
@@ -581,33 +710,41 @@ end
 function M.edit()
   with_comment_at_cursor(function(c, store)
     input("Edit " .. c.id, vim.split(c.body or "", "\n"), function(body)
-      update(store, c.id, function(x) x.body = body end)
+      local saved = update(store, c.id, function(x) x.body = body end)
       M.refresh()
+      return saved
     end)
   end)
+end
+
+local function add_reply(c, store, body)
+  local saved = update(store, c.id, function(x)
+    x.replies = x.replies or {}
+    table.insert(x.replies, { by = "user", body = body, at = now() })
+    x.status = "open"
+  end)
+  M.refresh()
+  return saved
+end
+
+local function reply_to(c, store)
+  input("Reply to " .. c.id, nil, function(body) return add_reply(c, store, body) end)
+end
+
+local function toggle(c, store)
+  update(store, c.id, function(x)
+    x.status = x.status == "open" and "resolved" or "open"
+  end)
+  M.refresh()
 end
 
 --- Reply to a comment (e.g. answering an agent's question); reopens it.
 function M.reply()
-  with_comment_at_cursor(function(c, store)
-    input("Reply to " .. c.id, nil, function(body)
-      update(store, c.id, function(x)
-        x.replies = x.replies or {}
-        table.insert(x.replies, { by = "user", body = body, at = now() })
-        x.status = "open"
-      end)
-      M.refresh()
-    end)
-  end)
+  with_comment_at_cursor(reply_to)
 end
 
 function M.toggle_resolved()
-  with_comment_at_cursor(function(c, store)
-    update(store, c.id, function(x)
-      x.status = x.status == "open" and "resolved" or "open"
-    end)
-    M.refresh()
-  end)
+  with_comment_at_cursor(toggle)
 end
 
 function M.delete()
@@ -619,65 +756,53 @@ function M.delete()
   end)
 end
 
+-- the whole comment thread as markdown
+local function thread_lines(c)
+  local lines = {
+    string.format("**%s** · %s · %s %s:%d-%d", c.id, c.status, short(c.rev), c.path, c.line_start, c.line_end),
+  }
+  if c.context then
+    table.insert(lines, "in `" .. c.context .. "`")
+  end
+  if c.commits and #c.commits > 0 then
+    table.insert(lines, "commits: " .. table.concat(vim.tbl_map(short, c.commits), ", "))
+  end
+  table.insert(lines, "")
+  vim.list_extend(lines, vim.split(c.body or "", "\n"))
+  for _, r in ipairs(c.replies or {}) do
+    table.insert(lines, "")
+    table.insert(lines, string.format("**%s** (%s)%s:", r.by or "?", r.at or "", r.commit and (" fixed in " .. short(r.commit)) or ""))
+    vim.list_extend(lines, vim.split(r.body or "", "\n"))
+  end
+  return lines
+end
+
 function M.show()
   with_comment_at_cursor(function(c)
-    local lines = {
-      string.format("**%s** · %s · %s %s:%d-%d", c.id, c.status, short(c.rev), c.path, c.line_start, c.line_end),
-    }
-    if c.context then
-      table.insert(lines, "in `" .. c.context .. "`")
-    end
-    if c.commits and #c.commits > 0 then
-      table.insert(lines, "commits: " .. table.concat(vim.tbl_map(short, c.commits), ", "))
-    end
-    table.insert(lines, "")
-    vim.list_extend(lines, vim.split(c.body or "", "\n"))
-    for _, r in ipairs(c.replies or {}) do
-      table.insert(lines, "")
-      table.insert(lines, string.format("**%s** (%s)%s:", r.by or "?", r.at or "", r.commit and (" fixed in " .. short(r.commit)) or ""))
-      vim.list_extend(lines, vim.split(r.body or "", "\n"))
-    end
-    vim.lsp.util.open_floating_preview(lines, "markdown", { border = "rounded", focus_id = "agent_review", max_width = 100 })
+    vim.lsp.util.open_floating_preview(thread_lines(c), "markdown", { border = "rounded", focus_id = "agent_review", max_width = 100 })
   end)
 end
 
---- Quickfix list of comments (open only unless all). Entries jump to the
---- working-tree file, which may differ from the reviewed revision.
-function M.list(all)
-  local loc = locate()
-  local top = loc and loc.top or toplevel_for(vim.fn.getcwd())
-  local store = top and store_for(top)
-  if not store then
-    vim.notify("review: not inside a git repo", vim.log.levels.WARN)
-    return
-  end
-  local items = {}
-  for _, c in ipairs(load(store)) do
-    if all or c.status == "open" then
-      table.insert(items, {
-        filename = top .. "/" .. c.path,
-        lnum = c.line_start or 1,
-        end_lnum = c.line_end,
-        text = string.format("%s %s%s%s: %s",
-          c.id,
-          short(c.rev),
-          c.status ~= "open" and (" [" .. c.status .. "]") or "",
-          c.context and (" " .. c.context) or "",
-          first_line(c.body)),
-      })
-    end
-  end
-  vim.fn.setqflist({}, " ", { title = "Review comments (" .. store .. ")", items = items })
-  if #items == 0 then
-    vim.notify("review: no " .. (all and "" or "open ") .. "comments")
-  else
-    vim.cmd("copen")
-  end
-end
+-- for agent_review_panel.lua
+M._core = {
+  git = git,
+  load = load,
+  store_for = store_for,
+  toplevel_for = toplevel_for,
+  locate = locate,
+  rev_id = rev_id,
+  matches = matches,
+  anchor = anchor,
+  first_line = first_line,
+  thread_lines = thread_lines,
+  reply_to = reply_to,
+  toggle = toggle,
+}
 
 -- setup ------------------------------------------------------------------------
 
 function M.setup()
+  local panel = require("agent_review_panel")
   local cmd = api.nvim_create_user_command
   cmd("ReviewComment", function(o) M.add(o.line1, o.line2) end, { range = true, desc = "Add review comment" })
   cmd("ReviewEdit", M.edit, { desc = "Edit review comment under cursor" })
@@ -685,7 +810,12 @@ function M.setup()
   cmd("ReviewToggle", M.toggle_resolved, { desc = "Toggle resolved on review comment under cursor" })
   cmd("ReviewDelete", M.delete, { desc = "Delete review comment under cursor" })
   cmd("ReviewShow", M.show, { desc = "Show review comment thread under cursor" })
-  cmd("ReviewList", function(o) M.list(o.bang) end, { bang = true, desc = "Quickfix list of open (! = all) review comments" })
+  cmd("ReviewList", function(o) panel.open(o.bang) end, { bang = true, desc = "Panel of open (! = all) review comments" })
+  cmd("ReviewGo", function(o) panel.go(o.args) end, {
+    nargs = 1,
+    complete = panel.complete,
+    desc = "Jump to a review comment by id, in its diff",
+  })
 
   local map = vim.keymap.set
   map("n", "<leader>rc", "<Cmd>ReviewComment<CR>", { desc = "Review: comment on line" })
@@ -695,8 +825,8 @@ function M.setup()
   map("n", "<leader>rt", M.toggle_resolved, { desc = "Review: toggle resolved" })
   map("n", "<leader>rd", M.delete, { desc = "Review: delete comment" })
   map("n", "<leader>rs", M.show, { desc = "Review: show thread" })
-  map("n", "<leader>rl", function() M.list(false) end, { desc = "Review: list open comments" })
-  map("n", "<leader>rL", function() M.list(true) end, { desc = "Review: list all comments" })
+  map("n", "<leader>rl", function() panel.open(false) end, { desc = "Review: panel of open comments" })
+  map("n", "<leader>rL", function() panel.open(true) end, { desc = "Review: panel of all comments" })
   -- discovery next to the other <leader>f pickers: every review keymap
   -- (descs all start with "Review:"); <CR> runs the selected one
   map("n", "<leader>fR", function()

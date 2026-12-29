@@ -20,6 +20,10 @@
 -- Schema (all optional fields are omitted rather than null):
 --   id          "r" + 6 hex chars
 --   status      "open" | "resolved" | "wontfix"
+--   state       of an open comment: "approved": address-review makes the change,
+--               and replies are notes for it; "live": still being discussed, and
+--               nothing is changed yet. Comments older than this have none, and
+--               count as live
 --   created     ISO-8601 UTC
 --   repo        worktree toplevel the comment was made in; may be another
 --               worktree than the agent's, e.g. a :DiffviewStack review
@@ -607,6 +611,10 @@ end
 
 -- actions ----------------------------------------------------------------------
 
+local function is_approved(c)
+  return c.state == "approved"
+end
+
 -- Captures lines s..e of the current window now. Returns save(body, extra),
 -- which stores a comment on them, and a title.
 local function capture(s, e)
@@ -657,7 +665,7 @@ local function capture(s, e)
 end
 
 --- Write a comment on lines s..e (1-based, inclusive) of the current window, in
---- the panel.
+--- the panel. It is approved unless the user switches it to live there.
 function M.add(s, e)
   local panel = require("agent_review_panel")
   local loc = locate()
@@ -666,7 +674,13 @@ function M.add(s, e)
   end
   local save_comment, title = capture(s, e)
   if loc and save_comment then
-    panel.comment(vim.tbl_extend("force", loc, { line_start = s, line_end = e }), title, save_comment)
+    panel.comment(vim.tbl_extend("force", loc, { line_start = s, line_end = e }), title, function(body, state)
+      local c, store = save_comment(body, { state = state })
+      if talk.is_live(c) then
+        talk.send(c, store)
+      end
+      return c, store
+    end)
   end
 end
 
@@ -725,7 +739,7 @@ function M.tag(s, e, name)
     return
   end
   local function save_tag(t)
-    local c, store = save_comment(t.body, { tag = t.name, stage = "tagged" })
+    local c, store = save_comment(t.body, { tag = t.name, stage = "tagged", state = "live" })
     if talk.is_live(c) then
       talk.send(c, store)
       require("agent_review_panel").show_comment({ c = c, store = store, top = c.repo })
@@ -746,9 +760,9 @@ end
 
 function M.edit()
   with_comment_at_cursor(function(c, store)
-    require("agent_review_panel").edit({ c = c, store = store, top = locate().top }, function(body)
-      local saved = change(store, "edit", c.id, { set = { body = body, stage = vim.NIL } })
-      if saved and body ~= vim.trim(c.body or "") and talk.is_live(saved) then
+    require("agent_review_panel").edit({ c = c, store = store, top = locate().top }, function(body, state)
+      local saved = change(store, "edit", c.id, { set = { body = body, stage = vim.NIL, state = state } })
+      if saved and talk.is_live(saved) and (body ~= vim.trim(c.body or "") or is_approved(c)) then
         talk.send(saved, store)
       end
       M.refresh()
@@ -757,10 +771,11 @@ function M.edit()
   end)
 end
 
-local function add_reply(c, store, body)
+-- state: as chosen while writing the reply
+local function add_reply(c, store, body, state)
   local saved = change(store, "reply", c.id, {
     reply = { by = "user", body = body, at = now() },
-    set = { status = "open", stage = vim.NIL },
+    set = { status = "open", stage = vim.NIL, state = state },
   })
   if saved and talk.is_live(saved) then
     talk.send(saved, store)
@@ -771,6 +786,11 @@ end
 
 -- from the live conversation
 local function add_agent_reply(c, store, body)
+  for _, current in ipairs(load(store)) do
+    if current.id == c.id and is_approved(current) then
+      return -- while the agent was answering: what was approved is the thread without this
+    end
+  end
   change(store, "reply", c.id, { by = "agent", reply = { by = "agent", body = body, at = now(), live = true } })
   M.refresh()
 end
@@ -779,6 +799,26 @@ local function toggle(c, store)
   -- what the user saw decides, even if the agent has changed it since
   local closing = c.status == "open"
   change(store, closing and "resolve" or "reopen", c.id, { set = { status = closing and "resolved" or "open" } })
+  M.refresh()
+end
+
+-- Switch an open comment between approved and live.
+local function toggle_approved(c, store)
+  if c.status ~= "open" then
+    vim.notify("review: " .. c.id .. " is closed; reply to it to reopen it")
+    return
+  end
+  local approve = not is_approved(c)
+  local saved = change(store, approve and "approve" or "discuss", c.id,
+    { set = { state = approve and "approved" or "live", stage = approve and vim.NIL or nil } })
+  if approve then
+    talk.cancel(c.id)
+  elseif saved and talk.is_live(saved) then
+    local last = saved.replies and saved.replies[#saved.replies]
+    if not last or last.by == "user" then
+      talk.send(saved, store)
+    end
+  end
   M.refresh()
 end
 
@@ -806,7 +846,7 @@ end
 -- the whole comment thread as markdown
 local function thread_lines(c)
   local lines = {
-    string.format("**%s** · %s · %s %s:%d-%d", c.id, c.status, short(c.rev), c.path, c.line_start, c.line_end),
+    string.format("**%s** · %s · %s %s:%d-%d", c.id, c.status == "open" and is_approved(c) and "approved" or c.status, short(c.rev), c.path, c.line_start, c.line_end),
   }
   if c.tag then
     table.insert(lines, "tag: " .. c.tag .. (c.stage == "tagged" and " (not discussed yet)" or ""))
@@ -850,6 +890,8 @@ M._core = {
   add_agent_reply = add_agent_reply,
   input_buffer = input_buffer,
   toggle = toggle,
+  is_approved = is_approved,
+  toggle_approved = toggle_approved,
 }
 
 -- setup ------------------------------------------------------------------------

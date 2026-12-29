@@ -1,18 +1,14 @@
--- The live conversation about tagged code: nvim runs `claude` in the background
--- and posts its answers in the comments' threads.
+-- The live conversation: nvim runs `claude` in the background and posts its
+-- answers in the threads of the comments whose state is "live".
 --
--- There is one process per repository, started by the first tag. It is a fork
--- of the session that wrote the code, if there is one worth forking (see
+-- There is one process per repository, started by the first live comment. It is a
+-- fork of the session that wrote the code, if there is one worth forking (see
 -- find_author), so it knows why the code is the way it is. It can read but not
--- edit, and its own session is not saved.
+-- edit, and its own session is not saved. Nothing here depends on the process
+-- surviving: a new one is sent the whole thread.
 --
--- A thread is live while the agent's last reply in it came from here
--- (`live = true`), or it is a tag nobody has answered. The user's replies to
--- other threads wait for the address-review skill, as before. Nothing here
--- depends on the process surviving: a new one is sent the whole thread.
---
--- Without `claude` on the PATH, or with setup({ live = false }), tags are only
--- saved.
+-- Without `claude` on the PATH, or with setup({ live = false }), live comments
+-- wait for the address-review skill instead.
 
 local M = {}
 
@@ -25,8 +21,9 @@ local COLD_MAX_TOKENS = 100000
 
 local INTRO = [[
 %s You are the agent side of a live code review: the reviewer reads the change in
-Neovim and tags lines that bother them. Each message is about one comment, and
-your answer is posted in its thread, in a narrow pane next to the code.
+Neovim and tags or comments on lines that bother them. Each message is about one
+comment, and your answer is posted in its thread, in a narrow pane next to the
+code.
 
 - You can read and search, but not change anything. Agreed changes are made
   later, in another session.
@@ -40,9 +37,10 @@ your answer is posted in its thread, in a narrow pane next to the code.
   the session.
 - Talk to the reviewer as "you". Use at most 80 words, without headings or a
   preamble.
-- Once the reviewer has agreed to a reading, and not before, answer only
-  "Agreed: " and the comment in one or two sentences, so that it can be acted on
-  without this conversation.]]
+- End every answer with one sentence that starts with "Proposal: " and says what
+  should be changed as you now understand it, or that nothing should. The reviewer
+  approves it with a key, and another session makes the change from this thread
+  alone. Don't ask whether to go ahead.]]
 
 local TOOLS = { "Read", "Grep", "Glob" }
 local GIT_COMMANDS = { "log", "diff", "show", "blame", "status" }
@@ -54,7 +52,7 @@ local enabled = true
 ---@field starting? boolean
 ---@field queue table[] { c = comment } waiting to be sent
 ---@field current? table the one being answered
----@field seen table<string, string> comment id -> its body when the agent was sent it
+---@field seen table<string, { body: string, replies: table<string, true> }> what the agent was sent, by comment id
 ---@field dirs string[] worktrees the process may read with git
 ---@field author? table the session it is a fork of
 ---@field answered? boolean it has worked at least once
@@ -80,16 +78,7 @@ end
 
 --- Does the live agent answer what the user says in this thread?
 function M.is_live(c)
-  if not enabled or vim.fn.executable("claude") == 0 then
-    return false
-  end
-  local replies = c.replies or {}
-  for i = #replies, 1, -1 do
-    if replies[i].by == "agent" then
-      return replies[i].live == true
-    end
-  end
-  return c.tag ~= nil
+  return enabled and c.state ~= "approved" and c.status == "open" and vim.fn.executable("claude") == 1
 end
 
 --- What to show under the thread, or nil.
@@ -213,6 +202,12 @@ local function worktrees(store)
   return dirs
 end
 
+local function describe_reply(r)
+  local who = r.by == "user" and "The reviewer replied: "
+    or r.live and "You replied: " or "The session that makes the changes replied: "
+  return who .. (r.body or "")
+end
+
 local function describe(c)
   local out = {
     string.format("Comment %s, on %s, lines %d-%d (%s side of the diff)", c.id, c.path, c.line_start, c.line_end, c.side or "new"),
@@ -231,9 +226,28 @@ local function describe(c)
   end
   table.insert(out, (c.tag and "The reviewer tagged this: " or "The reviewer wrote: ") .. (c.body or ""))
   for _, r in ipairs(c.replies or {}) do
-    table.insert(out, (r.by == "user" and "The reviewer replied: " or "You replied: ") .. (r.body or ""))
+    table.insert(out, describe_reply(r))
   end
   return table.concat(out, "\n")
+end
+
+-- What to tell the agent about comment c, given what it has been told before.
+local function message(talk, c)
+  local seen = talk.seen[c.id]
+  local replies, news = {}, {}
+  for _, r in ipairs(c.replies or {}) do
+    local key = (r.at or "") .. (r.body or "")
+    replies[key] = true
+    if seen and not seen.replies[key] and not r.live then -- it knows its own
+      table.insert(news, describe_reply(r))
+    end
+  end
+  talk.seen[c.id] = { body = c.body, replies = replies }
+  if seen and seen.body == c.body and #news > 0 then
+    return "Comment " .. c.id .. ". " .. table.concat(news, "\n")
+  end
+  return (seen and seen.body ~= c.body and "The reviewer has rewritten this comment. Answer it as it is now.\n\n" or "")
+    .. describe(c)
 end
 
 local function command(dirs, author)
@@ -381,13 +395,7 @@ function pump(store)
   end
   local item = table.remove(talk.queue, 1)
   talk.current = item
-  local text
-  if talk.seen[c.id] == c.body then
-    text = string.format("Comment %s. The reviewer replied: %s", c.id, c.replies[#c.replies].body)
-  else
-    text = (talk.seen[c.id] and "The reviewer has rewritten this comment. Answer it as it is now.\n\n" or "") .. describe(c)
-    talk.seen[c.id] = c.body
-  end
+  local text = message(talk, c)
   if talk.intro then
     text = talk.intro .. "\n\n" .. text
     talk.intro = nil
@@ -404,8 +412,14 @@ function pump(store)
   require("agent_review_panel").render()
 end
 
---- Have the agent answer the last thing the user said in comment c, or the comment
---- itself if it is new or edited.
+--- Forget what waits to be sent about a comment: it is approved.
+function M.cancel(id)
+  for _, talk in pairs(talks) do
+    talk.queue = vim.tbl_filter(function(item) return item.c.id ~= id end, talk.queue)
+  end
+end
+
+--- Have the agent answer what the user has said in comment c since its last answer.
 function M.send(c, store)
   talks[store] = talks[store] or { queue = {}, seen = {}, dirs = {} }
   table.insert(talks[store].queue, { c = vim.deepcopy(c) })

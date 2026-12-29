@@ -125,17 +125,26 @@ viewed, side, path, line range, the code itself, the enclosing
 function/class (treesitter) and the commits that introduced those lines (git
 blame), so a whole PR stack can be reviewed in one diff. Then tell the agent
 "I've reviewed, address the comments" — the `address-review` skill
-(`~/Dotfiles/agents/skills`) reads them, answers your questions and presents a
-plan, in the thread of each comment. Discuss it there or in the session. Only
-once you approve does it add a fix commit to the PR branch each comment belongs to (unless the
-comment says otherwise), restack the branches above it, and reply to each
-comment.
+(`~/Dotfiles/agents/skills`) reads them. For each approved comment it adds a fix
+commit to the PR branch it belongs to (unless the comment says otherwise),
+restacks the branches above it, and replies in the comment's thread.
 
-Tags you can write in a comment or reply:
+Every open comment is either **approved** or **live**. The panel shows which, and
+`L` switches: in the list, in the thread, and, in normal mode, in the split where
+you write.
+
+- Approved: `address-review` makes the change without asking first. Ordinary
+  comments start like this. Your replies are saved as notes for it, so to approve
+  something with details, press `L` and then reply. If something is unclear, it
+  asks in the thread and switches the comment to live.
+- Live: you are discussing it, and nothing is changed for it yet. Tags start like
+  this. An agent answers within seconds (see below). Each answer ends with a
+  proposal, which is what you approve.
+
+A tag you can write in a comment or reply:
 
 | Tag | Meaning |
 |---|---|
-| `@no-approval` | make this change without discussing it or waiting for approval |
 | `@workflow-feedback` | the text after it is feedback on the review workflow itself; the agent does not act on it. Collect it with `review.py log --feedback` |
 
 | Keys / command | Action |
@@ -161,9 +170,10 @@ A tag is an ordinary comment that says no more than its label, for when stopping
 to write would break your reading. The panel opens, your cursor stays in the
 code, and within some seconds an agent says in the thread what it thinks you
 mean and what it would change (`lua/agent_review_talk.lua`). Go on reading, tag
-more, or reply with `r` in the panel. Once you agree, it answers "Agreed: " and
-the comment in full, which `address-review` later works from. You can also leave
-a tag undiscussed: `address-review` brings it up.
+more, or reply with `r` in the panel. Once you agree with its proposal, press `L`
+to approve it. You can also leave a tag undiscussed: `address-review` brings it up.
+
+The same agent answers in every live thread:
 
 - The agent is Claude Code, run by nvim in the background. It is a fork of the
   session that wrote the code, so it knows the reasons behind it. nvim finds
@@ -174,12 +184,12 @@ a tag undiscussed: `address-review` brings it up.
   commands that read. Commands that your own Claude Code settings allow without
   asking are allowed here too. Your own session is not touched, and the fork is
   not saved.
-- If you edit a tag's comment, the agent answers the new text.
-- Each tag and reply is a model call. `require("agent_review").setup({ live =
-  false })` turns this off; without `claude` on the PATH it is off too. Tags are
-  then only saved.
-- Only threads of tags are live. Replies elsewhere, or after `address-review` has
-  replied in a thread, wait for `address-review`.
+- If you edit a live comment, the agent answers the new text. If you switch one to
+  live, it answers unless it had the last word. An answer that arrives after you
+  approved is dropped.
+- Each tag, and each reply in a live thread, is a model call. `require("agent_review").setup({ live =
+  false })` turns this off; without `claude` on the PATH it is off too. Live
+  comments then wait for `address-review` to answer them.
 
 Every change to a comment, yours or the agent's, is also appended to a log in
 `~/.local/state/agent-review/` (`$XDG_STATE_HOME` is respected), with the code and
@@ -197,9 +207,10 @@ python3 $review log --import                     # add a repository's older comm
 ```
 
 The panel (`lua/agent_review_panel.lua`) lists the comments of every
-repository with an open diffview tab: first those waiting for you (the agent
-replied last), then those waiting for the agent, each in the order of the tabs
-and files. In it, `<CR>` jumps, `r` replies, `x` toggles resolved, `a` shows
+repository with an open diffview tab in groups: waiting for you (the agent replied
+last), being answered, for `address-review` to answer, approved, and closed. Each
+is in the order of the tabs and files. In it, `<CR>` jumps, `r` replies, `L`
+switches between approved and live, `x` toggles resolved, `a` shows
 closed comments, `+` / `-` enlarge or shrink the panel and `q` closes it. It moves along when
 you go to another diff tab, by a jump or with `gt`, and the agent's replies
 appear within a second or two.

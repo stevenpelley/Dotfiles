@@ -16,19 +16,31 @@ comments. Each comment knows the reviewed revision, file, line range, the
 exact code, the enclosing function/class, and the commit(s) responsible for
 those lines.
 
-This is a conversation in three phases, and nothing is edited before the
-third, except for comments tagged `@no-approval` (see Tags):
+Every open comment is in one of two states, which the listing shows. Only the
+user can approve one:
 
-1. **Answer**: respond to every question.
-2. **Agree**: show how you read each comment and what you plan to change, and
-   discuss it until the user approves.
-3. **Change**: fix each comment with a new commit on the PR branch it belongs
-   to, restack the branches above it, reply to each comment, and report back.
+- **approved**: make the change, without presenting a plan first. This is how
+  ordinary comments start. The user may have discussed it before approving it;
+  replies after that are notes on how to do it.
+- **live**: still being discussed, which is how tags start. Answer it and agree a
+  plan (phases 1 and 2), but change nothing for it until the user approves it,
+  in Neovim or by telling you. Older comments without a state count as live.
 
-Being asked to "address the comments" starts phase 1. It is not approval.
-Until the user approves the plan, do not edit files, commit, switch or rebase
+Do the approved comments first (phase 3), then answer the live ones in the same
+turn. If no comment is approved, do not edit files, commit, switch or rebase
 branches, or close comments (`resolve`, `wontfix`). Reading, searching, running
-tests and `review.py reply` are fine.
+tests and `review.py reply` are always fine.
+
+Approval covers the change that the comment and its thread describe, nothing
+more. Don't guess: post a question with `reply --discuss` and leave the code
+alone if
+
+- you can't tell what change is wanted;
+- it conflicts with or depends on another open comment;
+- the code turns out to need a materially different change than described.
+
+`--discuss` makes the comment live, and it shows up as waiting for the user. Use
+it as well to answer an approved comment that only asks a question.
 
 ## Tool
 
@@ -43,6 +55,7 @@ python3 <skill-dir>/scripts/review.py reply   r1a2b3c -m "short note"           
 python3 <skill-dir>/scripts/review.py reply   r1a2b3c -m - <<'EOF'              # text from stdin
 Longer text. Use this form for `code` and quotes, which the shell would mangle.
 EOF
+python3 <skill-dir>/scripts/review.py reply   r1a2b3c --discuss -m "a question"  # not approved any more
 python3 <skill-dir>/scripts/review.py resolve r1a2b3c -m "what changed" --commit <fix-sha>
 python3 <skill-dir>/scripts/review.py wontfix r1a2b3c -m "why not"
 ```
@@ -93,14 +106,9 @@ filters). Never run `review.py prune` unless asked.
 
 ## Tags
 
-The user marks comments with these tags, anywhere in a comment or in one of
-their replies. A tag applies only to the comment it is in.
+The user may write this tag anywhere in a comment or in one of their replies. It
+applies only to the comment it is in.
 
-- `@no-approval`: make this change without discussing it or waiting for
-  approval. Do these first, following phase 3, then go through phases 1 and 2
-  for the other comments in the same turn. If you can't tell what change is
-  wanted, or it conflicts with or depends on another open comment, don't
-  guess: treat it as an ordinary comment and say why.
 - `@workflow-feedback`: the text after the tag is the user's notes on the
   review workflow itself, collected later to improve it. It is not a request
   about the code: don't act on it or plan a change for it. Handle any text
@@ -115,11 +123,11 @@ for. In phase 2, say what you think they mean about this code in particular
 answer the question. If two readings are plausible, give both and say which you
 would pick.
 
-A tag may already have been discussed: replies marked `live` are from an agent
-that answered while the user was reading. If the thread ends with "Agreed: ...",
-that sentence is the comment: plan from it, and don't ask about its meaning
-again. It settles what the user wants, but is not approval to change the code.
-If the discussion stopped before that, carry on from where it is.
+A comment may already have been discussed: replies marked `live` are from an
+agent that answered while the user was reading. Each ends with "Proposal: ...". If
+the comment is approved, the last proposal is what to do, except where the user's
+replies after it say otherwise. If it is live, carry on from where the discussion
+is, and don't ask again what has been settled.
 
 If you meet another `@tag` that looks like an instruction, ask what it means.
 
@@ -144,6 +152,8 @@ and thread. Keep it on its own line in a code block, with the full id.
 
 ## Phase 1: Answer
 
+Steps 1 and 2 are for all comments, the rest of phases 1 and 2 for live ones.
+
 1. `review.py list`. If nothing is open, say so and stop.
 2. Understand the stack: `git log --oneline --decorate --graph <trunk>..<top>`
    for the top branch of the stack, and read the code each comment is about.
@@ -154,7 +164,7 @@ and thread. Keep it on its own line in a code block, with the full id.
 
 ## Phase 2: Agree
 
-4. Post one `reply` on every open comment, holding:
+4. Post one `reply` on every live comment, holding:
    - the answer, if it asked something;
    - how you read it, in one sentence, if that is not obvious;
    - the change you will make and the branch it goes on (step 5), or "no
@@ -163,7 +173,9 @@ and thread. Keep it on its own line in a code block, with the full id.
 
    Then write your message: the comments, one line each, and conflicts, i.e.
    comments that contradict each other or that another comment's change would
-   make moot. End by asking the user to approve the plan or say what to change.
+   make moot. End by asking the user to approve the plan or say what to change:
+   here, or by approving comments in Neovim (`L` in the thread) and telling you
+   to go on.
    **End your turn.**
 
    The user answers in the session or in the threads. Run `review.py list` again
@@ -173,9 +185,9 @@ and thread. Keep it on its own line in a code block, with the full id.
 
    An answer to a question or a comment on the plan is not approval; if you are
    unsure, ask. An approval with notes ("go ahead, but skip r12") approves the
-   plan with those changes. An approval in a thread covers that comment only:
-   change those, and leave the others open.
-5. Decide the **target branch** of each fix as part of the plan (SHAs
+   plan with those changes. Approving a comment in Neovim covers that comment
+   only: change those, and leave the others open.
+5. Decide the **target branch** of each fix, as part of the plan if there is one (SHAs
    change once you restack; branch names do not):
    - If the comment says where the fix goes ("do this in the next PR", "fix
      in branch X", "separate commit on top"), follow the comment.
@@ -191,9 +203,8 @@ and thread. Keep it on its own line in a code block, with the full id.
 
 ## Phase 3: Change
 
-Do what was agreed (or what the `@no-approval` comment says) and nothing more.
-If the code turns out to need a materially different change, stop and take
-that comment to phase 2.
+Do what was approved and nothing more. Run `review.py list` once more just before
+you start: the user may have added notes, or switched a comment back to live.
 
 6. All changes are made in **the worktree your session primarily works in**,
    wherever the comments were made. Check `git status` is clean there before
@@ -236,8 +247,8 @@ that comment to phase 2.
    were restacked, and test results. If comments came from review worktrees,
    note that re-running `:DiffviewStack` moves them to the new branch tips.
 
-Step 7.3 rewrites the commits of the upper branches. Approving the plan, or
-tagging a comment `@no-approval`, is the user's explicit request to do so; it
+Step 7.3 rewrites the commits of the upper branches. Approving a comment
+or the plan is the user's explicit request to do so; it
 does not license rewriting any other history (the fix commits themselves are new, never amended).
 
 ## Rules

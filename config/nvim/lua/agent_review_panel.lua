@@ -38,6 +38,7 @@ end
 ---@class AgentReviewDraft
 ---@field buf integer
 ---@field title string
+---@field approved boolean the state the comment gets when this is sent
 ---@field at? AgentReviewLoc for a new comment: what it is on, with line_start and line_end
 
 local state = {
@@ -82,14 +83,25 @@ local function collect()
   return items, polled
 end
 
-local GROUPS = { "Waiting for you", "Waiting for the agent", "Closed" }
+local GROUPS = {
+  "Waiting for you",
+  "The agent is answering",
+  "For address-review to answer",
+  "Approved: for address-review to change",
+  "Closed",
+}
+local CLOSED = #GROUPS
 
 local function group_of(c)
   if c.status ~= "open" then
-    return 3
+    return CLOSED
+  elseif core().is_approved(c) then
+    return 4
+  elseif require("agent_review_talk").status(c.id) then
+    return 2
   end
   local last = c.replies and c.replies[#c.replies]
-  return last and last.by == "agent" and 1 or 2
+  return last and last.by == "agent" and 1 or 3
 end
 
 -- windows ----------------------------------------------------------------------
@@ -147,10 +159,20 @@ local function has_row(id)
   return false
 end
 
+-- For winbars: the state of a comment, and the key that switches it.
+local function state_label(approved)
+  return approved and "[approved]  L discuss live" or "[live]  L approve"
+end
+
 local shown_thread
 local function render_thread()
   local item = selected()
   local lines = item and core().thread_lines(item.c) or { "No review comments." }
+  for _, w in ipairs(wins_of(state.thread_buf)) do
+    local open = item and item.c.status == "open"
+    api.nvim_set_option_value("winbar", " Thread" .. (open and "   " .. state_label(core().is_approved(item.c)) or ""),
+      { win = w, scope = "local" })
+  end
   local length = #lines
   local status = item and require("agent_review_talk").status(item.c.id)
   if status then
@@ -176,11 +198,11 @@ end
 -- and the item of each line.
 local function comment_rows(items)
   local shown = diffs.shown_files()
-  local groups = { {}, {}, {} }
+  local groups = vim.tbl_map(function() return {} end, GROUPS)
   for _, item in ipairs(items) do
     item.target = diffs.target_for(item.c, item.store, shown, false)
     local g = group_of(item.c)
-    if g < 3 or state.all then
+    if g < CLOSED or state.all then
       table.insert(groups[g], item)
     end
   end
@@ -207,7 +229,7 @@ local function comment_rows(items)
         local prefix = string.format("  %s %s:%d", c.id, c.path, c.line_start or 1)
         local note = item.target and "" or " (not in an open diff)"
         table.insert(lines, prefix .. note .. "  " .. core().first_line(c.body))
-        table.insert(marks, { #lines - 1, 0, g == 3 and "Comment" or "Directory", #prefix })
+        table.insert(marks, { #lines - 1, 0, g == CLOSED and "Comment" or "Directory", #prefix })
         if note ~= "" then
           table.insert(marks, { #lines - 1, #prefix, "Comment", #prefix + #note })
         end
@@ -323,6 +345,7 @@ local function make_buf(name)
   end
   map("<CR>", "jump to the code", on_selected(function(item) M.jump(item) end))
   map("r", "reply (reopens)", on_selected(function(item) M.reply(item) end))
+  map("L", "discuss live or approve", on_selected(function(item) core().toggle_approved(item.c, item.store) end))
   map("x", "toggle resolved", on_selected(function(item) core().toggle(item.c, item.store) end))
   map("a", "show or hide closed comments", function()
     state.all = not state.all
@@ -367,6 +390,11 @@ local function set_win_options(win, winbar)
   end
 end
 
+local function draft_bar(draft)
+  return " " .. draft.title:gsub("%%", "%%%%") .. "   " .. state_label(draft.approved)
+    .. " · <C-s> or :w send · q hide, keeping the text"
+end
+
 -- Show the panel in the current tab, and only there. The focus stays.
 local function show()
   ensure_bufs()
@@ -375,7 +403,7 @@ local function show()
   save_height()
   if not list then
     list = api.nvim_open_win(state.list_buf, false, { split = "below", win = -1, height = state.height })
-    set_win_options(list, " Comments%<   <CR> jump · r reply · x resolve · a all · +/- size · q close")
+    set_win_options(list, " Comments%<   <CR> jump · r reply · L live/approve · x resolve · a all · +/- size · q close")
     vim.wo[list].wrap = false
     vim.wo[list].cursorline = true
   end
@@ -394,11 +422,14 @@ local function show()
   local input = draft and wins_of(draft.buf, tab)[1]
   if draft and not input then
     input = api.nvim_open_win(draft.buf, false, { split = "below", win = thread, height = DRAFT_HEIGHT })
-    set_win_options(input, " " .. draft.title:gsub("%%", "%%%%") .. "   <C-s> or :w send · q hide, keeping the text")
+    set_win_options(input, "")
     vim.wo[input].wrap = true
     vim.wo[input].linebreak = true
     api.nvim_win_set_height(list, state.height) -- the split made the whole panel taller
     api.nvim_win_set_height(input, DRAFT_HEIGHT)
+  end
+  if draft then
+    api.nvim_set_option_value("winbar", draft_bar(draft), { win = input, scope = "local" })
   end
   for _, buf in ipairs(panel_bufs()) do
     for _, w in ipairs(wins_of(buf)) do
@@ -421,8 +452,9 @@ end
 -- Write text in a split under the thread. Until it is sent it is kept, also while
 -- another draft is shown instead. key says what it is for: the draft with that key
 -- is shown again. Otherwise there is a new one, with the text `initial`, and
--- submit(text) saves it as described at input_buffer.
-local function write(key, title, initial, submit, at)
+-- submit(text, state) saves it as described at input_buffer. approved: the state
+-- to begin with, which the user can switch.
+local function write(key, title, approved, initial, submit, at)
   local from = api.nvim_get_current_buf()
   if not vim.iter(pairs(state.drafts)):any(function(_, d) return d.buf == from end) then
     state.origin = api.nvim_get_current_win()
@@ -434,7 +466,7 @@ local function write(key, title, initial, submit, at)
     end
   end
   if not draft_of(key) then
-    local buf
+    local buf, draft
     local function hide()
       state.draft = nil
       for _, w in ipairs(wins_of(buf)) do
@@ -452,10 +484,15 @@ local function write(key, title, initial, submit, at)
       if api.nvim_buf_is_valid(buf) then
         api.nvim_buf_delete(buf, { force = true })
       end
-    end, submit)
+    end, function(text) return submit(text, draft.approved and "approved" or "live") end)
+    draft = { buf = buf, title = title, approved = approved, at = at }
     vim.bo[buf].bufhidden = "hide"
+    vim.keymap.set("n", "L", function()
+      draft.approved = not draft.approved
+      show()
+    end, { buffer = buf, desc = "Discuss live, or approve" })
     vim.keymap.set("n", "q", hide, { buffer = buf, nowait = true, desc = "Hide, keeping the text" })
-    state.drafts[key] = { buf = buf, title = title, at = at }
+    state.drafts[key] = draft
   end
   state.draft = key
   local _, win = show()
@@ -477,16 +514,16 @@ end
 ---@param item AgentReviewItem
 function M.reply(item)
   select_comment(item)
-  write("reply " .. item.c.id, "Reply to " .. item.c.id, nil, function(text)
-    return core().add_reply(item.c, item.store, text)
+  write("reply " .. item.c.id, "Reply to " .. item.c.id, core().is_approved(item.c), nil, function(text, to)
+    return core().add_reply(item.c, item.store, text, to)
   end)
 end
 
 ---@param item AgentReviewItem
----@param submit fun(text: string) as for input_buffer
+---@param submit fun(text: string, state: "approved"|"live") as for write
 function M.edit(item, submit)
   select_comment(item)
-  write("edit " .. item.c.id, "Edit " .. item.c.id, vim.split(item.c.body or "", "\n"), submit)
+  write("edit " .. item.c.id, "Edit " .. item.c.id, core().is_approved(item.c), vim.split(item.c.body or "", "\n"), submit)
 end
 
 --- Show the unsent new comment on any of the lines s..e again, if there is one.
@@ -504,12 +541,12 @@ function M.resume_comment(loc, s, e)
   return false
 end
 
---- Write a new comment on the code at `at`. submit(text) returns the comment and
---- its store; its thread is then shown.
+--- Write a new comment on the code at `at`. submit(text, state) returns the comment
+--- and its store; its thread is then shown.
 function M.comment(at, title, submit)
   state.top = at.top
-  write("new " .. title .. " " .. at.top .. " " .. at.side, "New comment on " .. title, nil, function(text)
-    local c, store = submit(text)
+  write("new " .. title .. " " .. at.top .. " " .. at.side, "New comment on " .. title, true, nil, function(text, to)
+    local c, store = submit(text, to)
     M.show_comment({ c = c, store = store, top = c.repo })
   end, at)
 end

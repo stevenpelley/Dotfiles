@@ -331,6 +331,26 @@ def place(s: dict) -> str:
     return f"{s['path']}:{s['line_start']}-{s['line_end']}{old}"
 
 
+def jumps(stops: list[dict]) -> list[str]:
+    """The stops that don't go down through one file after another. Skimmed ones may jump."""
+    found = []
+    last: dict[tuple[str, str], tuple[int, int]] = {}  # file and side -> last stop there, its line
+    previous = None
+    for n, s in enumerate(stops, 1):
+        if s["category"] == "skim":
+            continue
+        here = (s["path"], s["side"])
+        if here in last:
+            before, line = last[here]
+            if s["line_start"] < line:
+                found.append(f"stop {n} goes back up from stop {before} in {s['path']}")
+            elif previous != s["path"]:
+                found.append(f"stop {n} returns to {s['path']}, left after stop {before}")
+        last[here] = (n, s["line_start"])
+        previous = s["path"]
+    return found
+
+
 def cmd_changes(args: argparse.Namespace) -> None:
     branch, below, base, head = resolve(args)
     print(f"{branch} on {below}; read the diff with: git diff {base[:12]} {head[:12]}")
@@ -366,6 +386,10 @@ def cmd_save(args: argparse.Namespace) -> None:
     if rest:
         print("not covered by a stop, and shown to the reviewer as left out:")
         print("\n".join(f"  {s['path']}  {s['reason']}" for s in rest))
+    back = jumps(stops)
+    if back:
+        print("jumps around; reorder and save again, or make sure that the reason says why:")
+        print("\n".join(f"  {b}" for b in back))
 
 
 def cmd_show(args: argparse.Namespace) -> None:

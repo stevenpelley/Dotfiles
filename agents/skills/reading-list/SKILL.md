@@ -11,8 +11,9 @@ compatibility: Requires git and python3. Shown by the user's Neovim agent_review
 # Write a reading list
 
 The user reviews each PR branch as one diff in Neovim. A reading list takes them
-through it stop by stop, in the order that finds the serious objections first. It
-says where to look and why. It does not review or defend the code.
+through it stop by stop: file by file, each from top to bottom, with an exception
+only where it pays. It says where to look and why. It does not review or defend
+the code.
 
 Write one list for each branch of the stack, bottom first, unless the user names
 one. Lists are stored inside `.git`; don't change any code or commit.
@@ -30,7 +31,12 @@ one. Lists are stored inside `.git`; don't change any code or commit.
    here and to `save` if the PR has another one.
 3. Read that diff, and enough of the code around it to know how the parts relate.
    Do this even if you wrote the code: the diff may hold things you forgot.
-4. Save the list:
+4. Check the layout of each new file and large hunk: can it be read from top to
+   bottom, with what matters most, such as its types and contracts, before the code
+   that uses it, and related parts next to each other? If not, don't hide that with
+   a list that jumps around. Tell the user what you would move or split, and ask
+   whether to do that before you write the list for that branch.
+5. Save the list:
 
    ```bash
    python3 <skill-dir>/scripts/reading_list.py save <branch> <<'EOF'
@@ -47,23 +53,30 @@ one. Lists are stored inside `.git`; don't change any code or commit.
    If anything is wrong, it says what, and saves nothing. Otherwise it prints the
    changes that no stop covers. The user sees those too, as "Left out by the
    agent". Add a stop for any that deserve one and save again; leaving out the
-   rest is fine.
-5. Tell the user which branches have a list, in one line each, and to open them
+   rest is fine. It also prints the stops that jump back; see Order below.
+6. Tell the user which branches have a list, in one line each, and to open them
    with `:DiffviewStack`, then `<leader>ro`. Don't repeat the lists.
 
 `<skill-dir>` is the directory containing this SKILL.md.
 
 ## Choosing stops
 
-- **Order:** first whatever could make the rest not worth reading, such as a
-  design choice, a new type or an interface. Then usually data access, logic and
-  tests. Put a stop earlier if you doubt it, or if the user is likely to object.
-- **Size:** a stop is one thing to judge: a function, a type, a hunk. Split a
-  large new file into the parts that matter. Give `lines` for the file as it is on
-  the branch, or, with `"side": "old"`, as it was before, for removed code.
+- **Order:** put the files in order first: a design choice, type or interface that
+  could make the rest not worth reading, then usually data access, logic and tests.
+  Then go through each file once, from top to bottom. Jumping costs the reader more
+  than a slightly better order gains, so parts of about equal weight stay in the
+  order of the file.
+- **Exceptions:** go back in a file, or return to one, only if that stop could end
+  the review early, or the others can't be understood without it. Its `reason` must
+  say which: "Read first: if one process per repository is wrong, the rest changes".
+  The usual case is an existing file that mixes types and logic: changed types and
+  contracts come first.
+- **Size:** a stop is one thing to judge. In a new file or a large hunk, prefer one
+  stop, or a few in order, to one for each function. Give `lines` for the file as it
+  is on the branch, or, with `"side": "old"`, as it was before, for removed code.
 - **Whole files:** leave out `lines` only for files to skim, or that are one stop
   anyway.
-- **Number:** usually 5 to 15 for a branch, fewer for a small one.
+- **Number:** usually 3 to 12 for a branch, fewer for a small one.
 - `category`: `types` (types, interfaces, schemas), `data` (database and storage
   access), `logic`, `tests`, or `skim` (renames, moves, generated or mechanical
   changes), which goes last.
@@ -74,6 +87,12 @@ one. Lists are stored inside `.git`; don't change any code or commit.
   would change with it.
 - `shape`: at most 3 sentences on the types and layers the branch adds or removes,
   readable in a minute by someone who has not seen the code.
+
+## With a review
+
+If the user asks you to review the changes before they do, one pass covers bugs, the
+layout (step 4) and the reading order. Fix what they asked you to fix, including the
+layout, and only then write the lists, for the code as it is.
 
 ## Afterwards
 

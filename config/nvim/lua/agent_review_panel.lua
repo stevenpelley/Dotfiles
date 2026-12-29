@@ -5,8 +5,8 @@
 -- right. Jumping to a comment finds the open diffview tab and file that show
 -- it, moves there, and takes the panel along. While the panel is open the
 -- comment files are polled, so the agent's replies appear by themselves.
--- Replies are written in a third window under the thread, a normal split, so
--- that you can leave it to look at code and come back.
+-- Comments and replies are written in a third window under the thread, a normal
+-- split, so that you can leave it to look at code and come back.
 --
 -- Comments are the ones recorded by agent_review.lua, for the repositories of
 -- the open diffview tabs, the file the panel was opened from, and the cwd.
@@ -19,7 +19,7 @@ local ns = api.nvim_create_namespace("agent_review_panel")
 local HEIGHT = 14 -- at first; then what the user made it
 local MIN_HEIGHT = 5
 local RESIZE_STEP = 5
-local REPLY_HEIGHT = 5
+local DRAFT_HEIGHT = 5
 local POLL_MS = 1000 -- polled, not watched: works when another machine writes the files
 local OPEN_TIMEOUT_MS = 10000
 
@@ -35,6 +35,11 @@ end
 ---@field top string a worktree of its repository
 ---@field target? AgentReviewTarget
 
+---@class AgentReviewDraft
+---@field buf integer
+---@field title string
+---@field at? AgentReviewLoc for a new comment: what it is on, with line_start and line_end
+
 local state = {
   list_buf = nil, ---@type integer?
   thread_buf = nil, ---@type integer?
@@ -46,9 +51,9 @@ local state = {
   polled = {}, ---@type table<string, string> directory -> fingerprint of what is shown
   timer = nil, ---@type uv.uv_timer_t?
   height = HEIGHT,
-  drafts = {}, ---@type table<string, integer> comment id -> buffer of an unsent reply
-  reply = nil, ---@type string? id of the comment whose draft is shown
-  origin = nil, ---@type integer? window to go back to from the reply
+  drafts = {}, ---@type table<string, AgentReviewDraft> unsent text, by what it is for
+  draft = nil, ---@type string? key of the draft that is shown
+  origin = nil, ---@type integer? window to go back to from the draft
   jump = 0, -- counts jumps, so a newer one cancels a slower older one
 }
 
@@ -247,20 +252,22 @@ function M.render()
   start_polling()
 end
 
--- The buffer of an unsent reply, unless it was discarded, e.g. with :bw!.
-local function draft_of(id)
-  local buf = state.drafts[id]
-  if buf and not api.nvim_buf_is_loaded(buf) then
-    state.drafts[id] = nil
+-- An unsent draft, unless it was discarded, e.g. with :bw!.
+---@return AgentReviewDraft?
+local function draft_of(key)
+  local draft = state.drafts[key]
+  if draft and not api.nvim_buf_is_loaded(draft.buf) then
+    state.drafts[key] = nil
     return nil
   end
-  return buf
+  return draft
 end
 
--- The buffers of the panel's windows: list, thread, and the reply if shown.
+-- The buffers of the panel's windows: list, thread, and the draft if shown.
 local function panel_bufs()
   local bufs = { state.list_buf, state.thread_buf }
-  table.insert(bufs, draft_of(state.reply))
+  local draft = draft_of(state.draft)
+  table.insert(bufs, draft and draft.buf)
   return bufs
 end
 
@@ -280,11 +287,11 @@ local function resize(by)
   end
 end
 
---- Close the panel. Unsent replies are kept: `r` on the comment shows them again.
+--- Close the panel. Drafts are kept: the key that began one shows it again.
 function M.close()
   save_height()
   local bufs = panel_bufs()
-  state.reply = nil
+  state.draft = nil
   for _, buf in ipairs(bufs) do
     for _, w in ipairs(wins_of(buf)) do
       pcall(api.nvim_win_close, w, true)
@@ -378,15 +385,15 @@ local function show()
     vim.wo[thread].linebreak = true
     shown_thread = nil
   end
-  local draft = draft_of(state.reply)
-  local reply = draft and wins_of(draft, tab)[1]
-  if draft and not reply then
-    reply = api.nvim_open_win(draft, false, { split = "below", win = thread, height = REPLY_HEIGHT })
-    set_win_options(reply, " Reply to " .. state.reply .. "   <C-s> or :w send · q hide, keeping the text")
-    vim.wo[reply].wrap = true
-    vim.wo[reply].linebreak = true
+  local draft = draft_of(state.draft)
+  local input = draft and wins_of(draft.buf, tab)[1]
+  if draft and not input then
+    input = api.nvim_open_win(draft.buf, false, { split = "below", win = thread, height = DRAFT_HEIGHT })
+    set_win_options(input, " " .. draft.title:gsub("%%", "%%%%") .. "   <C-s> or :w send · q hide, keeping the text")
+    vim.wo[input].wrap = true
+    vim.wo[input].linebreak = true
     api.nvim_win_set_height(list, state.height) -- the split made the whole panel taller
-    api.nvim_win_set_height(reply, REPLY_HEIGHT)
+    api.nvim_win_set_height(input, DRAFT_HEIGHT)
   end
   for _, buf in ipairs(panel_bufs()) do
     for _, w in ipairs(wins_of(buf)) do
@@ -395,26 +402,36 @@ local function show()
       end
     end
   end
-  return list, reply
+  return list, input
 end
 
---- Write a reply to a comment in a split under its thread. Until it is sent,
---- its text is kept, also while another comment's reply is shown instead.
+--- Show a comment's thread, leaving the focus where it is.
 ---@param item AgentReviewItem
-function M.reply(item)
-  local id = item.c.id
-  if not vim.tbl_contains(vim.tbl_values(state.drafts), api.nvim_get_current_buf()) then
+function M.show_comment(item)
+  state.cur, state.top = item.c.id, item.top
+  show()
+  M.render()
+end
+
+-- Write text in a split under the thread. Until it is sent it is kept, also while
+-- another draft is shown instead. key says what it is for: the draft with that key
+-- is shown again. Otherwise there is a new one, with the text `initial`, and
+-- submit(text) saves it as described at input_buffer.
+local function write(key, title, initial, submit, at)
+  local from = api.nvim_get_current_buf()
+  if not vim.iter(pairs(state.drafts)):any(function(_, d) return d.buf == from end) then
     state.origin = api.nvim_get_current_win()
   end
-  if state.reply ~= id then
-    for _, w in ipairs(wins_of(draft_of(state.reply))) do
+  local shown = draft_of(state.draft)
+  if shown and state.draft ~= key then
+    for _, w in ipairs(wins_of(shown.buf)) do
       pcall(api.nvim_win_close, w, true)
     end
   end
-  local buf = draft_of(id)
-  if not buf then
+  if not draft_of(key) then
+    local buf
     local function hide()
-      state.reply = nil
+      state.draft = nil
       for _, w in ipairs(wins_of(buf)) do
         pcall(api.nvim_win_close, w, true)
       end
@@ -424,27 +441,72 @@ function M.reply(item)
         api.nvim_set_current_win(origin)
       end
     end
-    buf = core().input_buffer(nil, function()
+    buf = core().input_buffer(initial, function()
       hide()
-      state.drafts[id] = nil
+      state.drafts[key] = nil
       if api.nvim_buf_is_valid(buf) then
         api.nvim_buf_delete(buf, { force = true })
       end
-    end, function(text) return core().add_reply(item.c, item.store, text) end)
+    end, submit)
     vim.bo[buf].bufhidden = "hide"
     vim.keymap.set("n", "q", hide, { buffer = buf, nowait = true, desc = "Hide, keeping the text" })
-    state.drafts[id] = buf
+    state.drafts[key] = { buf = buf, title = title, at = at }
   end
-  state.reply, state.cur, state.top = id, id, item.top
-  if item.c.status ~= "open" then
-    state.all = true -- else the panel could not show it
-  end
+  state.draft = key
   local _, win = show()
   M.render()
   api.nvim_set_current_win(win)
-  if vim.trim(table.concat(api.nvim_buf_get_lines(buf, 0, -1, false))) == "" then
+  if vim.trim(table.concat(api.nvim_buf_get_lines(0, 0, -1, false))) == "" then
     vim.cmd("startinsert")
   end
+end
+
+-- Show the thread that is being written to.
+local function select_comment(item)
+  state.cur, state.top = item.c.id, item.top
+  if item.c.status ~= "open" then
+    state.all = true -- else the panel could not show it
+  end
+end
+
+---@param item AgentReviewItem
+function M.reply(item)
+  select_comment(item)
+  write("reply " .. item.c.id, "Reply to " .. item.c.id, nil, function(text)
+    return core().add_reply(item.c, item.store, text)
+  end)
+end
+
+---@param item AgentReviewItem
+---@param submit fun(text: string) as for input_buffer
+function M.edit(item, submit)
+  select_comment(item)
+  write("edit " .. item.c.id, "Edit " .. item.c.id, vim.split(item.c.body or "", "\n"), submit)
+end
+
+--- Show the unsent new comment on any of the lines s..e again, if there is one.
+---@param loc AgentReviewLoc
+function M.resume_comment(loc, s, e)
+  for key in pairs(state.drafts) do
+    local draft = draft_of(key)
+    local at = draft and draft.at
+    if at and at.top == loc.top and at.path == loc.path and at.rev == loc.rev and at.side == loc.side
+      and at.line_start <= e and at.line_end >= s then
+      write(key)
+      return true
+    end
+  end
+  return false
+end
+
+--- Write a new comment on the code at `at`. submit(text) returns the comment and
+--- its store; its thread is then shown.
+function M.comment(at, title, submit)
+  state.top = at.top
+  write("new " .. title .. " " .. at.top .. " " .. at.side, "New comment on " .. title, nil, function(text)
+    local c, store = submit(text)
+    M.show_comment({ c = c, store = store, top = c.repo })
+  end, at)
 end
 
 --- Open the panel in the current tab and focus it. all: closed comments too.

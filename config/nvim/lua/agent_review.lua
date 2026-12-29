@@ -440,7 +440,7 @@ local function input_buffer(initial, close, on_submit)
       if focused then
         submit(vim.schedule)
       else
-        vim.notify("review: a reply you have not sent stays unsent", vim.log.levels.WARN)
+        vim.notify("review: text you have not sent stays unsent", vim.log.levels.WARN)
       end
     end,
   })
@@ -448,41 +448,6 @@ local function input_buffer(initial, close, on_submit)
     submit(function(fn) fn() end)
   end, { buffer = buf, desc = "Save" })
   return buf
-end
-
--- input_buffer in a float. q/<Esc> cancel.
-local function input(title, initial, on_submit)
-  local win
-  local function close()
-    vim.cmd("stopinsert")
-    if api.nvim_win_is_valid(win) then
-      api.nvim_win_close(win, true)
-    end
-  end
-  local buf = input_buffer(initial, close, on_submit)
-  vim.bo[buf].bufhidden = "wipe"
-  local width = math.min(100, math.floor(vim.o.columns * 0.7))
-  local height = math.min(14, math.floor(vim.o.lines * 0.4))
-  win = api.nvim_open_win(buf, true, {
-    relative = "editor",
-    width = width,
-    height = height,
-    row = math.floor((vim.o.lines - height) / 2),
-    col = math.floor((vim.o.columns - width) / 2),
-    border = "rounded",
-    style = "minimal",
-    title = " " .. title .. " ",
-    title_pos = "center",
-    footer = " <C-s> / :w / ZZ save · q / <Esc> cancel ",
-    footer_pos = "center",
-  })
-  vim.wo[win].wrap = true
-  vim.wo[win].linebreak = true
-  vim.keymap.set("n", "q", close, { buffer = buf, desc = "Cancel" })
-  vim.keymap.set("n", "<Esc>", close, { buffer = buf, desc = "Cancel" })
-  if not initial or #initial == 0 then
-    vim.cmd("startinsert")
-  end
 end
 
 local function first_line(s)
@@ -684,14 +649,21 @@ local function capture(s, e)
     change(store, "add", c.id, { comment = c })
     vim.notify(string.format("review: %s saved (%s)", c.id, title))
     M.refresh()
+    return c, store
   end, title
 end
 
---- Add a comment on lines s..e (1-based, inclusive) of the current window.
+--- Write a comment on lines s..e (1-based, inclusive) of the current window, in
+--- the panel.
 function M.add(s, e)
+  local panel = require("agent_review_panel")
+  local loc = locate()
+  if loc and panel.resume_comment(loc, s, e) then
+    return
+  end
   local save_comment, title = capture(s, e)
-  if save_comment then
-    input("Review " .. title, nil, save_comment)
+  if loc and save_comment then
+    panel.comment(vim.tbl_extend("force", loc, { line_start = s, line_end = e }), title, save_comment)
   end
 end
 
@@ -766,7 +738,7 @@ end
 
 function M.edit()
   with_comment_at_cursor(function(c, store)
-    input("Edit " .. c.id, vim.split(c.body or "", "\n"), function(body)
+    require("agent_review_panel").edit({ c = c, store = store, top = locate().top }, function(body)
       local saved = change(store, "edit", c.id, { set = { body = body, stage = vim.NIL } })
       M.refresh()
       return saved

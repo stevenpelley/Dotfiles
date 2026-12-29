@@ -140,7 +140,7 @@ Tags you can write in a comment or reply:
 
 | Keys / command | Action |
 |---|---|
-| `<leader>rc` (normal / visual) · `:ReviewComment` | comment on line / selection; float editor: `<C-s>`, `:w` or `ZZ` saves, `q`/`<Esc>` cancel |
+| `<leader>rc` (normal / visual) · `:ReviewComment` | comment on line / selection, written in the panel at the bottom: `<C-s>`, `:w` or `ZZ` saves, `q` hides it |
 | `<leader>rt` (normal / visual) · `:ReviewTag [name]` | tag the line / selection from a menu, one key: `c` too complex, `i` too indirect, `x` needs explanation, `w` why this way?, `p` wrong place. Saved at once |
 | `<leader>rs` · `:ReviewShow` | show the thread (incl. agent replies) |
 | `<leader>rr` · `:ReviewReply` | reply (reopens the comment), in a split under its thread in the panel |
@@ -185,10 +185,11 @@ closed comments, `+` / `-` enlarge or shrink the panel and `q` closes it. It mov
 you go to another diff tab, by a jump or with `gt`, and the agent's replies
 appear within a second or two.
 
-A reply is written in a normal split under the thread, so it never covers code:
-leave it halfway with `<C-w>` commands, look around, and come back. `<C-s>` or `:w`
-sends it. `q` hides it, and closing the panel does too; `r` on the comment brings
-the text back. An unsent reply stops `:qa` like any unsaved buffer.
+Comments, edits and replies are written in a normal split under the thread, so it
+never covers code: leave it halfway with `<C-w>` commands, look around, and come
+back. `<C-s>` or `:w` sends it. `q` hides it, and closing the panel does too; the
+key that began it brings the text back (`<leader>rc` on any of the same lines, for
+a new comment), and `:bw!` discards it. Unsent text stops `:qa` like any unsaved buffer.
 
 A jump prefers a tab that shows the reviewed revision, then another revision of
 the same file, then the file itself. It finds the code by its text, because

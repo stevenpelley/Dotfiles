@@ -2,7 +2,7 @@
 name: address-review
 description: >-
   Find and address code review comments the user recorded in Neovim/diffview
-  (stored in the repo's .git/agent-review/comments.jsonl). Use when the user
+  (stored in the repo's .git/agent-review). Use when the user
   says they have reviewed the code or commits and asks you to find, read,
   address, fix or respond to their review comments or feedback, including on
   stacked branches / PR stacks.
@@ -49,8 +49,9 @@ python3 <skill-dir>/scripts/review.py wontfix r1a2b3c -m "why not"
 
 `<skill-dir>` is the directory containing this SKILL.md (e.g.
 `~/.kiro/skills/address-review`, `~/.omp/agent/skills/address-review`). Do not
-edit `comments.jsonl` by hand — always go through the script. IDs accept any
-unique prefix.
+edit the stored files by hand — always go through the script. IDs accept any
+unique prefix. If the script says that it cannot read the changes made on another
+machine, tell the user: comments or replies may be missing.
 
 ## Reading a comment
 

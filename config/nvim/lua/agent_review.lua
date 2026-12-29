@@ -11,10 +11,10 @@
 -- those lines (git blame) — so comments made while reviewing a whole stack
 -- still point at the commit that needs fixing.
 --
--- Storage: <git-common-dir>/agent-review/comments.jsonl, one JSON object per
--- line. Inside .git it can never be committed, and the common dir is shared
--- by every worktree of the repository. The skill's scripts/review.py reads
--- and updates the same file; keep the two in sync when changing the schema.
+-- Storage: only the skill's scripts/review.py reads and writes the comments; it
+-- describes the files, in <git-common-dir>/agent-review/changes/. Inside .git
+-- they can never be committed, and the common dir is shared by every worktree
+-- of the repository. Fields that are new here need no change there.
 --
 -- Schema (all optional fields are omitted rather than null):
 --   id          "r" + 6 hex chars
@@ -38,9 +38,6 @@
 --   body        the comment text
 --   replies     [{ by = "user" | "agent", body, at, commit? }]
 --
--- Writers hold <store>.lock (see with_lock) while they load, change and rewrite
--- the file, so nvim and the agent cannot drop each other's changes.
---
 -- Signs/virtual text mark commented lines in diff and file buffers. Line
 -- numbers are those of the reviewed revision. If a file has changed since, a
 -- comment is shown where its `code` is now (see anchor), or at its old line
@@ -54,8 +51,9 @@ local M = {}
 local api = vim.api
 local ns = api.nvim_create_namespace("agent_review")
 
-local STORE_DIR = "agent-review"
-local STORE_FILE = "comments.jsonl"
+-- this file is <dotfiles>/config/nvim/lua/agent_review.lua, perhaps behind a symlink
+local DOTFILES = vim.fs.normalize(vim.uv.fs_realpath(debug.getinfo(1, "S").source:sub(2)) .. "/../../../..")
+local REVIEW_PY = DOTFILES .. "/agents/skills/address-review/scripts/review.py"
 local SHA_PATTERN = "^(" .. ("%x"):rep(40) .. ") %d+ %d+"
 local ZERO_SHA = ("0"):rep(40)
 
@@ -92,7 +90,7 @@ local function store_for(top)
     if not out then
       return nil
     end
-    store_cache[top] = vim.trim(out) .. "/" .. STORE_DIR .. "/" .. STORE_FILE
+    store_cache[top] = vim.trim(out) .. "/agent-review/changes" -- as in review.py
   end
   return store_cache[top]
 end
@@ -118,130 +116,78 @@ end
 
 -- store ----------------------------------------------------------------------
 
-local function load(path)
-  local f = path and io.open(path, "r")
-  if not f then
+-- Runs review.py on the store. Raises its message if it fails.
+local function review_py(store, args, input)
+  local cmd = { "python3", REVIEW_PY, "--store", store }
+  local ran, proc = pcall(vim.system, vim.list_extend(cmd, args), { text = true, stdin = input })
+  if not ran then
+    error("review: cannot run python3, which stores the comments: " .. tostring(proc), 0)
+  end
+  local res = proc:wait()
+  if res.code ~= 0 then
+    error("review: " .. vim.trim(res.stderr or ""), 0)
+  end
+  return vim.json.decode(res.stdout, { luanil = { object = true, array = true } })
+end
+
+-- Changes when a file in dir does, also if another machine wrote it.
+local function fingerprint(dir)
+  local out = {}
+  for name in vim.fs.dir(dir) do
+    local stat = vim.uv.fs_stat(dir .. "/" .. name)
+    if stat then
+      table.insert(out, table.concat({ name, stat.size, stat.mtime.sec, stat.mtime.nsec }, ":"))
+    end
+  end
+  table.sort(out)
+  return table.concat(out, "\n")
+end
+
+local loaded = {} ---@type table<string, { mark?: string, comments: table[] }> by store
+local retrying = false
+
+-- The comments in the store. Don't change them: they are kept until a file changes.
+local function load(store)
+  local last = loaded[store]
+  local mark = fingerprint(store)
+  if mark == "" and not vim.uv.fs_stat(vim.fs.dirname(store) .. "/comments.jsonl") then -- the old format
     return {}
+  elseif last and last.mark == mark then
+    return last.comments
   end
-  local items = {}
-  for line in f:lines() do
-    if line:match("%S") then
-      local ok, obj = pcall(vim.json.decode, line, { luanil = { object = true, array = true } })
-      if ok and type(obj) == "table" then
-        table.insert(items, obj)
-      end
-    end
-  end
-  f:close()
-  return items
-end
-
--- empty Lua tables are ambiguous in JSON; omit empty lists entirely
-local function encode(c)
-  for _, k in ipairs({ "replies", "commits", "code" }) do
-    if type(c[k]) == "table" and #c[k] == 0 then
-      c[k] = nil
-    end
-  end
-  return vim.json.encode(c)
-end
-
-local function save(path, items)
-  vim.fn.mkdir(vim.fs.dirname(path), "p")
-  local tmp = path .. ".tmp." .. vim.uv.os_getpid()
-  local f = assert(io.open(tmp, "w"))
-  local ok, err = true, nil
-  for _, c in ipairs(items) do
-    if ok then
-      ok, err = f:write(encode(c), "\n")
-    end
-  end
-  local closed, close_err = f:close() -- a full disk may only show here
-  if not (ok and closed) then
-    os.remove(tmp)
-    error("review: cannot write " .. path .. ": " .. tostring(err or close_err))
-  end
-  assert(os.rename(tmp, path))
-end
-
--- Runs fn holding <path>.lock, created exclusively and holding a random token.
--- A lock whose token has not changed for LOCK_STALE_MS was left by a crash and
--- is removed. Timed by the waiter, not by the file's mtime: sandboxes sharing
--- the file may disagree about the time. Same protocol as review.py's lock().
-local LOCK_STALE_MS = 5000
-local LOCK_RETRY_MS = 20
-
-local function read_all(path)
-  local f = io.open(path, "r")
-  local text = f and f:read("*a")
-  if f then
-    f:close()
-  end
-  return text
-end
-
-local function with_lock(path, fn)
-  vim.fn.mkdir(vim.fs.dirname(path), "p")
-  local lock = path .. ".lock"
-  local token = vim.fn.sha256(vim.uv.os_getpid() .. tostring(vim.uv.hrtime()) .. tostring(math.random()))
-  local seen, waited = nil, 0
-  while true do
-    local fd, err, code = vim.uv.fs_open(lock, "wx", 420) -- 0644
-    if fd then
-      vim.uv.fs_write(fd, token)
-      vim.uv.fs_close(fd)
-      break
-    elseif code ~= "EEXIST" then
-      error("review: cannot lock " .. path .. ": " .. tostring(err))
-    end
-    local holder = read_all(lock)
-    if holder ~= seen then
-      seen, waited = holder, 0
-    elseif waited >= LOCK_STALE_MS then
-      os.remove(lock)
-      seen, waited = nil, 0
-    end
-    vim.uv.sleep(LOCK_RETRY_MS)
-    waited = waited + LOCK_RETRY_MS
-  end
-  local ok, res = xpcall(fn, debug.traceback)
-  if read_all(lock) == token then
-    os.remove(lock)
-  end
+  local ok, res = pcall(review_py, store, { "dump" })
   if not ok then
-    error(res, 0)
+    vim.notify_once(res, vim.log.levels.ERROR)
+    return last and last.comments or {}
   end
-  return res
+  local complete = true
+  for _, problem in ipairs(res.problems) do
+    vim.notify_once("review: " .. problem, vim.log.levels.WARN)
+    complete = complete and not vim.startswith(problem, "cannot ")
+  end
+  if not complete and not retrying then
+    -- another machine's new file, which can take a moment to become readable
+    retrying = true
+    vim.defer_fn(function()
+      retrying = false
+      M.refresh()
+    end, 1000)
+  end
+  loaded[store] = { mark = complete and mark or nil, comments = res.comments }
+  return res.comments
 end
 
-local function append(path, c)
-  with_lock(path, function()
-    local items = load(path)
-    table.insert(items, c)
-    save(path, items)
-  end)
-end
-
--- fn changes the comment in place, or returns false to delete it. Returns the
--- comment as saved (or deleted), or false if it is gone.
-local function update(path, id, fn)
-  local found = with_lock(path, function()
-    local items = load(path)
-    for i, c in ipairs(items) do
-      if c.id == id then
-        if fn(c) == false then
-          table.remove(items, i)
-        end
-        save(path, items)
-        return c
-      end
-    end
-    return false
-  end)
-  if not found then
+-- Saves one change to a comment. what: { comment } for a new one, else { set } to
+-- change fields (vim.NIL removes one) and { reply } to add to the thread. event
+-- is one of those in review.py. Raises an error if it cannot be saved. Returns
+-- the comment as it is now (or was, if deleted), or false if it is gone.
+local function change(store, event, id, what)
+  local input = vim.tbl_extend("error", { event = event, id = id, by = "user" }, what or {})
+  local saved = review_py(store, { "change" }, vim.json.encode(input))
+  if not saved then
     vim.notify("review: comment " .. id .. " no longer exists", vim.log.levels.WARN)
   end
-  return found
+  return saved or false
 end
 
 local function now()
@@ -592,16 +538,14 @@ end
 
 --- Redraw signs for every window in the current tabpage, and the panel.
 function M.refresh()
-  local loaded = {}
   for _, winid in ipairs(api.nvim_tabpage_list_wins(0)) do
     local ok, loc = pcall(locate, winid)
     if ok and loc and api.nvim_buf_is_valid(loc.buf) then
       api.nvim_buf_clear_namespace(loc.buf, ns, 0, -1)
       local store = store_for(loc.top)
       if store then
-        loaded[store] = loaded[store] or load(store)
         local lines
-        for _, c in ipairs(loaded[store]) do
+        for _, c in ipairs(load(store)) do
           if matches(c, loc) then
             lines = lines or api.nvim_buf_get_lines(loc.buf, 0, -1, false)
             place(loc.buf, lines, c)
@@ -698,10 +642,10 @@ function M.add(s, e)
       line_end = e,
       code = code,
       context = context,
-      commits = commits,
+      commits = #commits > 0 and commits or nil, -- an empty Lua table would be {} in JSON
       body = body,
     }
-    append(store, c)
+    change(store, "add", c.id, { comment = c })
     vim.notify(string.format("review: %s saved (%s)", c.id, title))
     M.refresh()
   end)
@@ -710,7 +654,7 @@ end
 function M.edit()
   with_comment_at_cursor(function(c, store)
     input("Edit " .. c.id, vim.split(c.body or "", "\n"), function(body)
-      local saved = update(store, c.id, function(x) x.body = body end)
+      local saved = change(store, "edit", c.id, { set = { body = body } })
       M.refresh()
       return saved
     end)
@@ -718,11 +662,10 @@ function M.edit()
 end
 
 local function add_reply(c, store, body)
-  local saved = update(store, c.id, function(x)
-    x.replies = x.replies or {}
-    table.insert(x.replies, { by = "user", body = body, at = now() })
-    x.status = "open"
-  end)
+  local saved = change(store, "reply", c.id, {
+    reply = { by = "user", body = body, at = now() },
+    set = { status = "open" },
+  })
   M.refresh()
   return saved
 end
@@ -732,9 +675,9 @@ local function reply_to(c, store)
 end
 
 local function toggle(c, store)
-  update(store, c.id, function(x)
-    x.status = x.status == "open" and "resolved" or "open"
-  end)
+  -- what the user saw decides, even if the agent has changed it since
+  local closing = c.status == "open"
+  change(store, closing and "resolve" or "reopen", c.id, { set = { status = closing and "resolved" or "open" } })
   M.refresh()
 end
 
@@ -750,7 +693,7 @@ end
 function M.delete()
   with_comment_at_cursor(function(c, store)
     if vim.fn.confirm("Delete review comment " .. c.id .. "?", "&Yes\n&No", 2) == 1 then
-      update(store, c.id, function() return false end)
+      change(store, "delete", c.id)
       M.refresh()
     end
   end)
@@ -787,6 +730,7 @@ end
 M._core = {
   git = git,
   load = load,
+  fingerprint = fingerprint,
   store_for = store_for,
   toplevel_for = toplevel_for,
   locate = locate,

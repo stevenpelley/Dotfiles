@@ -15,7 +15,7 @@ local api = vim.api
 local ns = api.nvim_create_namespace("agent_review_panel")
 
 local HEIGHT = 14
-local POLL_MS = 1000 -- polled, not watched: works when another VM writes the file
+local POLL_MS = 1000 -- polled, not watched: works when another machine writes the files
 local OPEN_TIMEOUT_MS = 10000
 
 local function core()
@@ -43,7 +43,8 @@ local state = {
   cur = nil, ---@type string? id of the selected comment
   items = {}, ---@type table<string, AgentReviewItem> every comment, by id
   rows = {}, ---@type table<integer, AgentReviewItem> list line -> comment
-  polls = {}, ---@type table<string, uv.uv_fs_poll_t>
+  polled = {}, ---@type table<string, string> directory -> fingerprint of what is shown
+  timer = nil, ---@type uv.uv_timer_t?
   jump = 0, -- counts jumps, so a newer one cancels a slower older one
 }
 
@@ -185,7 +186,8 @@ local function target_for(c, store, shown, check_code)
   return best
 end
 
----@return AgentReviewItem[]
+-- The comments of all repositories concerned, and what to poll for changes to them.
+---@return AgentReviewItem[], table<string, string>
 local function collect()
   local tops = {}
   for _, view in ipairs(views()) do
@@ -194,17 +196,17 @@ local function collect()
   local loc = core().locate()
   table.insert(tops, loc and loc.top or state.top)
   table.insert(tops, core().toplevel_for(vim.fn.getcwd()))
-  local seen, items = {}, {}
+  local polled, items = {}, {}
   for _, top in ipairs(tops) do
     local store = core().store_for(top)
-    if store and not seen[store] then
-      seen[store] = true
+    if store and not polled[store] then
+      polled[store] = core().fingerprint(store) -- before reading them
       for _, c in ipairs(core().load(store)) do
         table.insert(items, { c = c, store = store, top = top })
       end
     end
   end
-  return items, vim.tbl_keys(seen)
+  return items, polled
 end
 
 local GROUPS = { "Waiting for you", "Waiting for the agent", "Closed" }
@@ -229,27 +231,27 @@ local function is_open()
   return #wins_of(state.list_buf) > 0
 end
 
-local function stop_polls(keep)
-  for store, poll in pairs(state.polls) do
-    if not (keep and vim.tbl_contains(keep, store)) then
-      poll:stop()
-      poll:close()
-      state.polls[store] = nil
-    end
+local function stop_polling()
+  if state.timer then
+    state.timer:close()
+    state.timer = nil
   end
 end
 
-local function start_polls(stores)
-  stop_polls(stores)
-  for _, store in ipairs(stores) do
-    if not state.polls[store] then
-      local poll = assert(vim.uv.new_fs_poll())
-      poll:start(store, POLL_MS, function()
-        vim.schedule(function() pcall(require("agent_review").refresh) end)
-      end)
-      state.polls[store] = poll
-    end
+-- Redraw when a file in one of the directories in state.polled changes.
+local function start_polling()
+  if state.timer then
+    return
   end
+  state.timer = assert(vim.uv.new_timer())
+  state.timer:start(POLL_MS, POLL_MS, vim.schedule_wrap(function()
+    for dir, shown in pairs(state.polled) do
+      if core().fingerprint(dir) ~= shown then
+        pcall(require("agent_review").refresh)
+        return
+      end
+    end
+  end))
 end
 
 local function set_lines(buf, lines)
@@ -344,10 +346,11 @@ end
 --- Redraw the panel, if it is open.
 function M.render()
   if not is_open() then
-    stop_polls()
+    stop_polling()
     return
   end
-  local items, stores = collect()
+  local items
+  items, state.polled = collect()
   state.items = {}
   for _, item in ipairs(items) do
     state.items[item.c.id] = item
@@ -373,7 +376,7 @@ function M.render()
     end
   end
   render_thread()
-  start_polls(stores)
+  start_polling()
 end
 
 -- The buffers of the panel's windows.
@@ -387,7 +390,7 @@ function M.close()
       pcall(api.nvim_win_close, w, true)
     end
   end
-  stop_polls()
+  stop_polling()
 end
 
 local function make_buf(name)

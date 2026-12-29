@@ -150,8 +150,10 @@ Tags you can write in a comment or reply:
 
 Commented lines get a `◆` sign (`◇` once resolved) and the first line of the
 comment as virtual text; `[agent replied]` marks open comments the agent
-answered with a question. Comments live in `<git-common-dir>/agent-review/comments.jsonl`
-— never committed, shared by all worktrees. Signs appear when the reviewed
+answered with a question. Comments live in `<git-common-dir>/agent-review/`
+— never committed, shared by all worktrees — and are read and written only by
+the skill's `review.py`, so this needs `python3`. Several machines can use one
+clone at once, such as two sandboxes and their host: each adds to its own file. Signs appear when the reviewed
 revision is shown again.
 
 The panel (`lua/agent_review_panel.lua`) lists the comments of every

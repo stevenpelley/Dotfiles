@@ -76,6 +76,14 @@ def store_path(repo: str | None) -> str:
     return os.path.join(common, STORE_DIR, CHANGES_DIR)
 
 
+def now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def format_time(t: datetime.datetime) -> str:
+    return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
+
+
 def writer_id() -> str:
     """This machine since it booted. Appending to one file is safe only within that."""
     host = re.sub(r"[^A-Za-z0-9-]", "_", socket.gethostname())
@@ -199,6 +207,28 @@ def import_old(store: str) -> list[str]:
     return []
 
 
+def load_or_warn(store: str) -> list[dict]:
+    items, problems = load(store)
+    for problem in problems:
+        print(f"review.py: {problem}", file=sys.stderr)
+    return items
+
+
+def change_from_nvim(store: str, change: dict) -> dict | None:
+    """Make a change; returns the comment after it (before it, for a delete), or None
+    if the comment is gone. A new comment comes whole, in `comment`."""
+    event, by, ident = change["event"], change["by"], change["id"]
+    comment = change.get("comment")
+    if not comment:
+        comment = next((c for c in load(store)[0] if c["id"] == ident), None)
+        if not comment:
+            return None
+    what = {k: change.get(k) for k in ("comment", "set", "reply")}
+    append(store, event, by, ident, **what)
+    apply(comment, what)
+    return comment
+
+
 def find(items: list[dict], ident: str) -> dict:
     hits = [c for c in items if c.get("id") == ident] or [
         c for c in items if c.get("id", "").startswith(ident)
@@ -206,14 +236,6 @@ def find(items: list[dict], ident: str) -> dict:
     if len(hits) != 1:
         sys.exit(f"review.py: {'no' if not hits else 'ambiguous'} comment matching {ident!r}")
     return hits[0]
-
-
-def now() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def format_time(t: datetime.datetime) -> str:
-    return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
 
 
 def is_sha(rev: str | None) -> bool:
@@ -321,28 +343,6 @@ def render(c: dict, repo: str | None) -> str:
         out.append(f"reply from {r.get('by', '?')} ({r.get('at', '')}{fixed}):")
         out.extend(f"  {line}" for line in (r.get("body") or "").splitlines())
     return "\n".join(out)
-
-
-def load_or_warn(store: str) -> list[dict]:
-    items, problems = load(store)
-    for problem in problems:
-        print(f"review.py: {problem}", file=sys.stderr)
-    return items
-
-
-def change_from_nvim(store: str, change: dict) -> dict | None:
-    """Make a change; returns the comment after it (before it, for a delete), or None
-    if the comment is gone. A new comment comes whole, in `comment`."""
-    event, by, ident = change["event"], change["by"], change["id"]
-    comment = change.get("comment")
-    if not comment:
-        comment = next((c for c in load(store)[0] if c["id"] == ident), None)
-        if not comment:
-            return None
-    what = {k: change.get(k) for k in ("comment", "set", "reply")}
-    append(store, event, by, ident, **what)
-    apply(comment, what)
-    return comment
 
 
 def main() -> None:

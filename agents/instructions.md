@@ -28,6 +28,13 @@ You are in a Docker sandbox when `$MCP_GATEWAY_URL` is set. There:
   CloudWatch logs and Logs Insights, which cost money per query, load the
   `aws-mcp` skill and follow it.
 
+## Deleting temporary files
+
+When deleting temporary files, use `rm -rf` with the full literal path. Don't
+use variables, `$(...)` or globs in the target: Claude Code may ask for
+approval when it can't tell what would be deleted, even with
+`--dangerously-skip-permissions`.
+
 ## Sub-agent cost check
 
 Sub-agents start with an empty context: they do not inherit the parent's

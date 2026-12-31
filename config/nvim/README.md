@@ -129,9 +129,9 @@ blame), so a whole PR stack can be reviewed in one diff. Then tell the agent
 commit to the PR branch it belongs to (unless the comment says otherwise),
 restacks the branches above it, and replies in the comment's thread.
 
-Every open comment is either **approved** or **live**. The panel shows which, and
-`L` switches: in the list, in the thread, and, in normal mode, in the split where
-you write.
+Every open comment is either **approved** or **live**. The bar above its thread says
+which, and `L` switches: at once in the list and the thread, and in the split where
+you write (in normal mode) when you send the text.
 
 - Approved: `address-review` makes the change without asking first. Ordinary
   comments start like this. Your replies are saved as notes for it, so to approve
@@ -149,7 +149,7 @@ A tag you can write in a comment or reply:
 
 | Keys / command | Action |
 |---|---|
-| `<leader>rc` (normal / visual) · `:ReviewComment` | comment on line / selection, written in the panel at the bottom: `<C-s>`, `:w` or `ZZ` saves, `q` hides it |
+| `<leader>rc` (normal / visual) · `:ReviewComment` | comment on line / selection, written in the panel at the bottom: `<C-s>`, `:w` or `ZZ` saves, `q` leaves it |
 | `<leader>rt` (normal / visual) · `:ReviewTag [name]` | tag the line / selection from a menu, one key: `c` too complex, `i` too indirect, `x` needs explanation, `w` why this way?, `p` wrong place. Saved at once, then answered in the panel (see below) |
 | `<leader>rs` · `:ReviewShow` | show the thread (incl. agent replies) |
 | `<leader>rr` · `:ReviewReply` | reply (reopens the comment), in a split under its thread in the panel |
@@ -217,9 +217,12 @@ appear within a second or two.
 
 Comments, edits and replies are written in a normal split under the thread, so it
 never covers code: leave it halfway with `<C-w>` commands, look around, and come
-back. `<C-s>` or `:w` sends it. `q` hides it, and closing the panel does too; the
-key that began it brings the text back (`<leader>rc` on any of the same lines, for
-a new comment), and `:bw!` discards it. Unsent text stops `:qa` like any unsaved buffer.
+back. A live thread always has this box: press `r`, or go there and type, and after
+sending you get an empty one. `<C-s>` or `:w` sends (Cmd-S and Alt-S do too, if the
+terminal passes them on). `q` goes back to where you were and keeps the text, as does
+closing the panel; the key that began it brings the text back (`<leader>rc` on any of
+the same lines, for a new comment), and `:bw!` discards it. Unsent text stops `:qa`
+like any unsaved buffer.
 
 A jump prefers a tab that shows the reviewed revision, then another revision of
 the same file, then the file itself. It finds the code by its text, because

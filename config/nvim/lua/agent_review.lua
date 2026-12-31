@@ -451,9 +451,13 @@ local function input_buffer(initial, close, on_submit)
       end
     end,
   })
-  vim.keymap.set({ "n", "i" }, "<C-s>", function()
-    submit(function(fn) fn() end)
-  end, { buffer = buf, desc = "Save" })
+  -- Cmd-S and Alt-S too: unmapped, nvim takes them for a plain s, which deletes a
+  -- character
+  for _, lhs in ipairs({ "<C-s>", "<D-s>", "<M-s>" }) do
+    vim.keymap.set({ "n", "i", "v" }, lhs, function()
+      submit(function(fn) fn() end)
+    end, { buffer = buf, desc = "Save" })
+  end
   return buf
 end
 
@@ -846,7 +850,7 @@ end
 -- the whole comment thread as markdown
 local function thread_lines(c)
   local lines = {
-    string.format("**%s** · %s · %s %s:%d-%d", c.id, c.status == "open" and is_approved(c) and "approved" or c.status, short(c.rev), c.path, c.line_start, c.line_end),
+    string.format("**%s** · %s · %s %s:%d-%d", c.id, c.status == "open" and (is_approved(c) and "approved" or "live") or c.status, short(c.rev), c.path, c.line_start, c.line_end),
   }
   if c.tag then
     table.insert(lines, "tag: " .. c.tag .. (c.stage == "tagged" and " (not discussed yet)" or ""))

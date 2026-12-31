@@ -6,7 +6,8 @@
 -- it, moves there, and takes the panel along. While the panel is open the
 -- comment files are polled, so the agent's replies appear by themselves.
 -- Comments and replies are written in a third window under the thread, a normal
--- split, so that you can leave it to look at code and come back.
+-- split, so that you can leave it to look at code and come back. A thread that is
+-- live always has it, ready to go on with the discussion.
 --
 -- Comments are the ones recorded by agent_review.lua, for the repositories of
 -- the open diffview tabs, the file the panel was opened from, and the cwd.
@@ -39,6 +40,9 @@ end
 ---@field buf integer
 ---@field title string
 ---@field approved boolean the state the comment gets when this is sent
+---@field reply_to? string id of the comment, for a reply
+---@field was? boolean for a reply: whether that comment was approved when last looked at
+---@field asked? boolean the user opened it, so it stays while it is empty
 ---@field at? AgentReviewLoc for a new comment: what it is on, with line_start and line_end
 
 local state = {
@@ -159,9 +163,16 @@ local function has_row(id)
   return false
 end
 
--- For winbars: the state of a comment, and the key that switches it.
-local function state_label(approved)
-  return approved and "[approved]  L discuss live" or "[live]  L approve"
+-- The winbar of the thread: the state of the comment, and what the keys do.
+local function thread_bar(c)
+  if not c then
+    return " Thread"
+  elseif c.status ~= "open" then
+    return " Thread   " .. c.status:upper() .. " · r: reply, reopens it"
+  elseif core().is_approved(c) then
+    return " Thread   APPROVED, to be changed · r: reply · L: discuss it live instead"
+  end
+  return " Thread   LIVE, being discussed · r: reply · L: approve"
 end
 
 local shown_thread
@@ -169,9 +180,7 @@ local function render_thread()
   local item = selected()
   local lines = item and core().thread_lines(item.c) or { "No review comments." }
   for _, w in ipairs(wins_of(state.thread_buf)) do
-    local open = item and item.c.status == "open"
-    api.nvim_set_option_value("winbar", " Thread" .. (open and "   " .. state_label(core().is_approved(item.c)) or ""),
-      { win = w, scope = "local" })
+    api.nvim_set_option_value("winbar", thread_bar(item and item.c), { win = w, scope = "local" })
   end
   local length = #lines
   local status = item and require("agent_review_talk").status(item.c.id)
@@ -243,6 +252,8 @@ local function comment_rows(items)
   return lines, marks, rows
 end
 
+local show_reply_box -- with the drafts, below
+
 --- Redraw the panel, if it is open.
 function M.render()
   if not is_open() then
@@ -276,6 +287,7 @@ function M.render()
     end
   end
   render_thread()
+  show_reply_box()
   start_polling()
 end
 
@@ -306,11 +318,20 @@ local function save_height()
   end
 end
 
+-- The writing split takes less than half of a small panel.
+local function draft_height()
+  return math.min(DRAFT_HEIGHT, math.floor((state.height - 1) / 2))
+end
+
 local function resize(by)
   local list = wins_of(state.list_buf, api.nvim_get_current_tabpage())[1]
   if list then
-    api.nvim_win_set_height(list, math.max(api.nvim_win_get_height(list) + by, MIN_HEIGHT))
-    save_height()
+    state.height = math.max(api.nvim_win_get_height(list) + by, MIN_HEIGHT)
+    local draft = draft_of(state.draft)
+    for _, w in ipairs(wins_of(draft and draft.buf)) do
+      api.nvim_win_set_height(w, draft_height())
+    end
+    api.nvim_win_set_height(list, state.height)
   end
 end
 
@@ -367,6 +388,7 @@ local function ensure_bufs()
         if item and item.c.id ~= state.cur then
           state.cur = item.c.id
           render_thread()
+          show_reply_box()
         end
       end,
     })
@@ -391,8 +413,29 @@ local function set_win_options(win, winbar)
 end
 
 local function draft_bar(draft)
-  return " " .. draft.title:gsub("%%", "%%%%") .. "   " .. state_label(draft.approved)
-    .. " · <C-s> or :w send · q hide, keeping the text"
+  return " " .. draft.title:gsub("%%", "%%%%")
+    .. (draft.approved and "   sends as APPROVED · L: as live" or "   sends as LIVE · L: as approved")
+    .. " · <C-s> or :w: send · q: leave, keeping the text"
+end
+
+-- Show the draft state.draft, if any, in its window under the thread.
+---@return integer? window
+local function show_draft(list, thread)
+  local draft = draft_of(state.draft)
+  if not draft then
+    return nil
+  end
+  local input = wins_of(draft.buf, api.nvim_win_get_tabpage(thread))[1]
+  if not input then
+    input = api.nvim_open_win(draft.buf, false, { split = "below", win = thread, height = draft_height() })
+    set_win_options(input, "")
+    vim.wo[input].wrap = true
+    vim.wo[input].linebreak = true
+    api.nvim_win_set_height(list, state.height) -- the split made the whole panel taller
+    api.nvim_win_set_height(input, draft_height())
+  end
+  api.nvim_set_option_value("winbar", draft_bar(draft), { win = input, scope = "local" })
+  return input
 end
 
 -- Show the panel in the current tab, and only there. The focus stays.
@@ -418,19 +461,7 @@ local function show()
     vim.wo[thread].linebreak = true
     shown_thread = nil
   end
-  local draft = draft_of(state.draft)
-  local input = draft and wins_of(draft.buf, tab)[1]
-  if draft and not input then
-    input = api.nvim_open_win(draft.buf, false, { split = "below", win = thread, height = DRAFT_HEIGHT })
-    set_win_options(input, "")
-    vim.wo[input].wrap = true
-    vim.wo[input].linebreak = true
-    api.nvim_win_set_height(list, state.height) -- the split made the whole panel taller
-    api.nvim_win_set_height(input, DRAFT_HEIGHT)
-  end
-  if draft then
-    api.nvim_set_option_value("winbar", draft_bar(draft), { win = input, scope = "local" })
-  end
+  local input = show_draft(list, thread)
   for _, buf in ipairs(panel_bufs()) do
     for _, w in ipairs(wins_of(buf)) do
       if api.nvim_win_get_tabpage(w) ~= tab then
@@ -449,56 +480,133 @@ function M.show_comment(item)
   M.render()
 end
 
--- Write text in a split under the thread. Until it is sent it is kept, also while
--- another draft is shown instead. key says what it is for: the draft with that key
--- is shown again. Otherwise there is a new one, with the text `initial`, and
--- submit(text, state) saves it as described at input_buffer. approved: the state
--- to begin with, which the user can switch.
-local function write(key, title, approved, initial, submit, at)
-  local from = api.nvim_get_current_buf()
-  if not vim.iter(pairs(state.drafts)):any(function(_, d) return d.buf == from end) then
-    state.origin = api.nvim_get_current_win()
+local function is_empty(buf)
+  return vim.trim(table.concat(api.nvim_buf_get_lines(buf, 0, -1, false))) == ""
+end
+
+-- Close the draft's window. The text is kept.
+local function hide_draft()
+  local key, draft = state.draft, draft_of(state.draft)
+  state.draft = nil
+  if not draft then
+    return
   end
+  draft.asked = nil
+  for _, w in ipairs(wins_of(draft.buf)) do
+    pcall(api.nvim_win_close, w, true)
+  end
+  if draft.reply_to and is_empty(draft.buf) then
+    state.drafts[key] = nil
+    api.nvim_buf_delete(draft.buf, { force = true })
+  end
+end
+
+-- The same, and go back to where the user came from.
+local function leave_draft()
+  hide_draft()
+  local origin = state.origin
+  if origin and api.nvim_win_is_valid(origin)
+    and api.nvim_win_get_tabpage(origin) == api.nvim_get_current_tabpage() then
+    api.nvim_set_current_win(origin)
+  end
+end
+
+-- Make a draft with the text `initial`. submit(text, state) saves it as described
+-- at input_buffer. approved: the state to begin with, which the user can switch.
+---@return AgentReviewDraft
+local function new_draft(key, title, approved, initial, submit)
+  local buf, draft
+  buf = core().input_buffer(initial, function()
+    leave_draft()
+    state.drafts[key] = nil
+    if api.nvim_buf_is_valid(buf) then
+      api.nvim_buf_delete(buf, { force = true })
+    end
+  end, function(text) return submit(text, draft.approved and "approved" or "live") end)
+  draft = { buf = buf, title = title, approved = approved }
+  vim.bo[buf].bufhidden = "hide"
+  vim.keymap.set("n", "L", function()
+    draft.approved = not draft.approved
+    show()
+  end, { buffer = buf, desc = "Discuss live, or approve" })
+  vim.keymap.set("n", "q", function()
+    leave_draft()
+    M.render() -- a live thread gets its box back
+  end, { buffer = buf, nowait = true, desc = "Leave, keeping the text" })
+  api.nvim_create_autocmd("BufEnter", {
+    buffer = buf,
+    callback = function()
+      local from = vim.fn.win_getid(vim.fn.winnr("#"))
+      state.origin = from ~= 0 and from ~= api.nvim_get_current_win() and from or state.origin
+    end,
+  })
+  state.drafts[key] = draft
+  return draft
+end
+
+---@param item AgentReviewItem
+---@return string key of the draft
+local function reply_draft(item)
+  local c, key = item.c, "reply " .. item.c.id
+  local approved = core().is_approved(c)
+  local draft = draft_of(key)
+  if not draft then
+    draft = new_draft(key, "Reply to " .. c.id, approved, nil, function(text, to)
+      return core().add_reply(c, item.store, text, to)
+    end)
+    draft.reply_to = c.id
+  elseif draft.was ~= approved then
+    draft.approved = approved -- switched in the thread since
+  end
+  draft.was = approved
+  return key
+end
+
+-- Keep the reply box in step with the thread that is shown: a live thread always
+-- has one, another if the user asked for it or has begun to write.
+function show_reply_box()
   local shown = draft_of(state.draft)
-  if shown and state.draft ~= key then
-    for _, w in ipairs(wins_of(shown.buf)) do
-      pcall(api.nvim_win_close, w, true)
+  if shown and (not shown.reply_to or shown.buf == api.nvim_get_current_buf()) then
+    return -- the user is writing
+  end
+  local item = selected()
+  local key
+  if item then
+    local draft = draft_of("reply " .. item.c.id)
+    local live = item.c.status == "open" and not core().is_approved(item.c)
+    if live or draft and (draft.asked or not is_empty(draft.buf)) then
+      key = reply_draft(item)
     end
   end
-  if not draft_of(key) then
-    local buf, draft
-    local function hide()
-      state.draft = nil
-      for _, w in ipairs(wins_of(buf)) do
-        pcall(api.nvim_win_close, w, true)
-      end
-      local origin = state.origin
-      if origin and api.nvim_win_is_valid(origin)
-        and api.nvim_win_get_tabpage(origin) == api.nvim_get_current_tabpage() then
-        api.nvim_set_current_win(origin)
-      end
-    end
-    buf = core().input_buffer(initial, function()
-      hide()
-      state.drafts[key] = nil
-      if api.nvim_buf_is_valid(buf) then
-        api.nvim_buf_delete(buf, { force = true })
-      end
-    end, function(text) return submit(text, draft.approved and "approved" or "live") end)
-    draft = { buf = buf, title = title, approved = approved, at = at }
-    vim.bo[buf].bufhidden = "hide"
-    vim.keymap.set("n", "L", function()
-      draft.approved = not draft.approved
-      show()
-    end, { buffer = buf, desc = "Discuss live, or approve" })
-    vim.keymap.set("n", "q", hide, { buffer = buf, nowait = true, desc = "Hide, keeping the text" })
-    state.drafts[key] = draft
+  if state.draft ~= key then
+    hide_draft()
+    state.draft = key
   end
+  local list = wins_of(state.list_buf)[1]
+  local thread = wins_of(state.thread_buf)[1]
+  if list and thread then
+    show_draft(list, thread)
+  end
+end
+
+-- Show the draft with this key, made with make() if there is none, and go to it.
+local function write(key, make)
+  local from = api.nvim_get_current_buf()
+  local origin = state.origin
+  if not vim.iter(pairs(state.drafts)):any(function(_, d) return d.buf == from end) then
+    origin = api.nvim_get_current_win()
+  end
+  if state.draft ~= key then
+    hide_draft()
+  end
+  local draft = draft_of(key) or make()
+  draft.asked = true
   state.draft = key
   local _, win = show()
   M.render()
   api.nvim_set_current_win(win)
-  if vim.trim(table.concat(api.nvim_buf_get_lines(0, 0, -1, false))) == "" then
+  state.origin = origin
+  if is_empty(draft.buf) then
     vim.cmd("startinsert")
   end
 end
@@ -514,16 +622,17 @@ end
 ---@param item AgentReviewItem
 function M.reply(item)
   select_comment(item)
-  write("reply " .. item.c.id, "Reply to " .. item.c.id, core().is_approved(item.c), nil, function(text, to)
-    return core().add_reply(item.c, item.store, text, to)
-  end)
+  write("reply " .. item.c.id, function() return draft_of(reply_draft(item)) end)
 end
 
 ---@param item AgentReviewItem
----@param submit fun(text: string, state: "approved"|"live") as for write
+---@param submit fun(text: string, state: "approved"|"live") as for new_draft
 function M.edit(item, submit)
   select_comment(item)
-  write("edit " .. item.c.id, "Edit " .. item.c.id, core().is_approved(item.c), vim.split(item.c.body or "", "\n"), submit)
+  local c, key = item.c, "edit " .. item.c.id
+  write(key, function()
+    return new_draft(key, "Edit " .. c.id, core().is_approved(c), vim.split(c.body or "", "\n"), submit)
+  end)
 end
 
 --- Show the unsent new comment on any of the lines s..e again, if there is one.
@@ -545,10 +654,15 @@ end
 --- and its store; its thread is then shown.
 function M.comment(at, title, submit)
   state.top = at.top
-  write("new " .. title .. " " .. at.top .. " " .. at.side, "New comment on " .. title, true, nil, function(text, to)
-    local c, store = submit(text, to)
-    M.show_comment({ c = c, store = store, top = c.repo })
-  end, at)
+  local key = "new " .. title .. " " .. at.top .. " " .. at.side
+  write(key, function()
+    local draft = new_draft(key, "New comment on " .. title, true, nil, function(text, to)
+      local c, store = submit(text, to)
+      M.show_comment({ c = c, store = store, top = c.repo })
+    end)
+    draft.at = at
+    return draft
+  end)
 end
 
 --- Open the panel in the current tab and focus it. all: closed comments too.

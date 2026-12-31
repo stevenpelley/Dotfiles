@@ -783,7 +783,7 @@ function M.about(what)
   if #branches > 0 then
     table.insert(choices, math.min(2, #choices + 1), {
       name = "stack",
-      text = string.format("The whole stack (%d PRs)", #branches),
+      text = string.format("The whole stack (%d PR%s)", #branches, #branches == 1 and "" or "s"),
       run = function() add_general("stack", branches) end,
     })
   end

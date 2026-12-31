@@ -160,8 +160,9 @@ The panel (`lua/agent_review_panel.lua`) lists the comments of every
 repository with an open diffview tab: first those waiting for you (the agent
 replied last), then those waiting for the agent, each in the order of the tabs
 and files. In it, `<CR>` jumps, `r` replies, `x` toggles resolved, `a` shows
-closed comments and `q` closes it. It follows a jump to the comment's tab, and
-the agent's replies appear within a second or two.
+closed comments and `q` closes it. It moves along when
+you go to another diff tab, by a jump or with `gt`, and the agent's replies
+appear within a second or two.
 
 A jump prefers a tab that shows the reviewed revision, then another revision of
 the same file, then the file itself. It finds the code by its text, because

@@ -354,6 +354,22 @@ function M.open(all)
   M.render()
 end
 
+--- Take the open panel along to the current tab, if that shows a diff too. In
+--- other tabs you are not reviewing, so it stays where it was.
+function M.follow()
+  local tab = api.nvim_get_current_tabpage()
+  if not is_open() or wins_of(state.list_buf, tab)[1] then
+    return
+  end
+  for _, view in ipairs(diffs.views()) do
+    if view.tabpage == tab and view.cur_entry then -- else it is still being opened
+      show()
+      M.render()
+      return
+    end
+  end
+end
+
 -- jumping ----------------------------------------------------------------------
 
 local function put_cursor(win, item)

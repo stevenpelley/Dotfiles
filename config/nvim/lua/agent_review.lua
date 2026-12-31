@@ -784,6 +784,9 @@ function M.setup()
   local group = api.nvim_create_augroup("agent-review", { clear = true })
   local refresh = function() vim.schedule(function() pcall(M.refresh) end) end
   api.nvim_create_autocmd("User", { group = group, pattern = "DiffviewDiffBufWinEnter", callback = refresh })
+  local follow = function() vim.schedule(panel.follow) end
+  api.nvim_create_autocmd("TabEnter", { group = group, callback = follow })
+  api.nvim_create_autocmd("User", { group = group, pattern = "DiffviewDiffBufWinEnter", callback = follow }) -- a new tab
   -- FocusGained: pick up comments the agent resolved/replied to meanwhile
   api.nvim_create_autocmd({ "BufWinEnter", "FocusGained" }, { group = group, callback = refresh })
 end

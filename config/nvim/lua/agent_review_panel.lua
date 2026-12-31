@@ -414,8 +414,8 @@ end
 
 local function draft_bar(draft)
   return " " .. draft.title:gsub("%%", "%%%%")
-    .. (draft.approved and "   sends as APPROVED · L: as live" or "   sends as LIVE · L: as approved")
-    .. " · <C-s> or :w: send · q: leave, keeping the text"
+    .. (draft.approved and "   sends as APPROVED%< · L: live" or "   sends as LIVE%< · L: approved")
+    .. " · <C-s>: send · q: leave"
 end
 
 -- Show the draft state.draft, if any, in its window under the thread.

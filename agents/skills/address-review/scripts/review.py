@@ -13,6 +13,10 @@ agent_review.lua describes the fields of a comment.
     review.py resolve ID -m TEXT [--commit SHA]
     review.py wontfix ID -m TEXT
     review.py reopen ID [-m TEXT]
+    review.py add --pr BRANCH -m TEXT    record what the user said about a whole PR,
+    review.py add --stack [TOP] -m TEXT  or about the stack from the trunk to branch
+                                         TOP (default: the current one)
+        [--live]                         to discuss first; otherwise it is approved
     review.py prune                      drop resolved/wontfix comments
     review.py log [TEXT] [--project P] [--tag T] [--since YYYY-MM-DD] [--json]
                                          search all past comments, of every repository
@@ -66,6 +70,7 @@ import glob
 import json
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -340,15 +345,24 @@ def search_log(args: argparse.Namespace) -> list[dict]:
     return [c for c in read_log() if wanted(c)]
 
 
+def where(c: dict) -> str:
+    """What the comment is on: code, a PR or a stack."""
+    if c.get("scope") == "stack":
+        return f"the whole stack ({', '.join(c.get('branches') or [])})"
+    if c.get("scope"):
+        return f"the whole PR {c.get('branch')}"
+    return f"{c.get('path')}:{c.get('line_start')}-{c.get('line_end')}"
+
+
 def render_logged(c: dict) -> str:
     """A comment from the log, using nothing but the log: its clone may be gone."""
-    where = f"{c['project']} {c.get('path')}:{c.get('line_start')}-{c.get('line_end')}"
     deleted = c["history"][-1]["event"] == "delete"
-    out = [f"## {c['id']} [{'deleted' if deleted else c.get('status', '?')}] {where}"]
+    out = [f"## {c['id']} [{'deleted' if deleted else c.get('status', '?')}] {c['project']} {where(c)}"]
     out[0] += f"  ({c['context']})" if c.get("context") else ""
     branch = c.get("branch") or (c.get("head") if not is_sha(c.get("head")) else None)
-    checkout = f", HEAD {short(c.get('head_sha'))}" + (f" ({branch})" if branch else "")
-    out.append(f"viewed: {short(c.get('rev'))} ({c.get('side', 'new')} side){checkout}")
+    viewed = [] if c.get("scope") else [f"{short(c.get('rev'))} ({c.get('side', 'new')} side)"]
+    viewed.append(f"HEAD {short(c.get('head_sha'))}" + (f" ({branch})" if branch else ""))
+    out.append("viewed: " + ", ".join(viewed))
     if c.get("commits"):
         out.append("commits: " + ", ".join(short(s) for s in c["commits"]))
     out.append("history: " + ", ".join(f"{h['at'][:16]} {h['event']} ({h['by']})" for h in c["history"]))
@@ -378,6 +392,39 @@ def trunk_names(repo: str | None) -> set[str]:
     if head:
         names.add(head.split("/", 1)[-1])
     return names
+
+
+def stack_branches(top: str, repo: str | None) -> list[str]:
+    """The branches from the trunk to top, bottom first."""
+    trunk = next((t for t in ("main", "master") if git("rev-parse", "--verify", "-q", f"refs/heads/{t}", cwd=repo)), None)
+    if not trunk:
+        sys.exit("review.py: no main or master branch")
+    out = git("for-each-ref", f"--merged={top}", f"--no-merged={trunk}", "--format=%(refname:short)", "refs/heads", cwd=repo)
+    names = (out or "").split()
+    return sorted(names, key=lambda n: int(git("rev-list", "--count", f"{trunk}..{n}", cwd=repo) or 0))
+
+
+def general_comment(args: argparse.Namespace) -> dict:
+    """A new comment on a PR or a stack, from the arguments of `add`."""
+    if args.pr:
+        fields = {"scope": "branch", "branch": args.pr}
+    else:
+        branches = stack_branches(args.stack, args.repo)
+        if not branches:
+            sys.exit(f"review.py: no branches between the trunk and {args.stack}")
+        fields = {"scope": "stack", "branch": branches[-1], "branches": branches}
+    sha = git("rev-parse", "--verify", "-q", f"refs/heads/{fields['branch']}", cwd=args.repo)
+    if not sha:
+        sys.exit(f"review.py: no branch {fields['branch']}")
+    return {
+        "id": "r" + secrets.token_hex(3),
+        "status": "open",
+        "state": "live" if args.live else "approved",
+        "created": now(),
+        "repo": git("rev-parse", "--show-toplevel", cwd=args.repo),
+        "head_sha": sha,
+        **fields,
+    }
 
 
 def pr_branch(sha: str, repo: str | None) -> tuple[str | None, list[str]]:
@@ -456,9 +503,11 @@ def status(c: dict) -> str:
 
 def render(c: dict, repo: str | None) -> str:
     out = [
-        f"## {c['id']} [{status(c)}] {c.get('path')}:{c.get('line_start')}-{c.get('line_end')}"
+        f"## {c['id']} [{status(c)}] {where(c)}"
         + (f"  ({c['context']})" if c.get("context") else "")
     ]
+    if c.get("scope"):
+        return "\n".join([*out, f"when at: {describe_commit(c.get('head_sha', '?'), repo)}", *render_thread(c)])
     side = c.get("side", "new")
     viewed = f"viewed: {short(c.get('rev'))} ({side} side"
     if c.get("other_rev"):
@@ -466,17 +515,17 @@ def render(c: dict, repo: str | None) -> str:
     viewed += ")"
     out.append(viewed)
     if c.get("repo") or c.get("head_sha") or c.get("head"):
-        where = f"reviewed in worktree: {c.get('repo', '?')}"
+        place = f"reviewed in worktree: {c.get('repo', '?')}"
         here = git("rev-parse", "--show-toplevel", cwd=repo)
         if c.get("repo") and here and os.path.realpath(c["repo"]) != os.path.realpath(here):
-            where += " (another worktree: read code/uncommitted changes there, make changes here)"
+            place += " (another worktree: read code/uncommitted changes there, make changes here)"
         head = c.get("head")
         sha = c.get("head_sha")
         if sha or head:
-            where += f"; HEAD {short(sha) if sha else head}"
+            place += f"; HEAD {short(sha) if sha else head}"
             if head and head != sha:
-                where += f" ({head})"
-        out.append(where)
+                place += f" ({head})"
+        out.append(place)
     if c.get("other_path"):
         out.append(f"other side path: {c['other_path']}")
     commits = c.get("commits") or []
@@ -509,6 +558,12 @@ def main() -> None:
             sp.add_argument("--commit", help="commit containing the fix")
         if name == "reply":
             sp.add_argument("--discuss", action="store_true", help="the comment is not approved (any more)")
+    ad = sub.add_parser("add")
+    on = ad.add_mutually_exclusive_group(required=True)
+    on.add_argument("--pr", metavar="BRANCH")
+    on.add_argument("--stack", metavar="TOP", nargs="?", const="HEAD")
+    ad.add_argument("-m", "--message", required=True)
+    ad.add_argument("--live", action="store_true", help="discuss it first")
     sub.add_parser("prune")
     lg = sub.add_parser("log")
     lg.add_argument("text", nargs="?", help="part of the comment, thread, code, context or path; any case")
@@ -531,7 +586,7 @@ def main() -> None:
         elif args.feedback:
             for c in sel:
                 for text in feedback(c):
-                    print(f"{c['history'][0]['at'][:10]} {c['project']} {c['id']} {c.get('path')}:{c.get('line_start')}")
+                    print(f"{c['history'][0]['at'][:10]} {c['project']} {c['id']} {where(c)}")
                     print("\n".join(f"  {line}" for line in text.splitlines()))
         else:
             print("\n\n".join(render_logged(c) for c in sel))
@@ -575,6 +630,11 @@ def main() -> None:
         message = sys.stdin.read().strip() if args.message == "-" else args.message
         if args.message is not None and not message:
             sys.exit("review.py: empty message")
+        if args.cmd == "add":
+            c = {**general_comment(args), "body": message}
+            save_change(path, "add", "agent", c, {"comment": c})
+            print(f"{c['id']}: {status(c)}, on {where(c)}")
+            return
         commit = getattr(args, "commit", None)
         if commit:
             commit = git("rev-parse", "--verify", f"{commit}^{{commit}}", cwd=args.repo) or commit

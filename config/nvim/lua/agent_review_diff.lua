@@ -153,6 +153,15 @@ function M.target_for(c, store, shown, check_code)
   return best
 end
 
+--- The diff tab of the PR that c is on, for a comment on a PR and not on code.
+function M.view_of_pr(c, store)
+  for _, l in ipairs(require("agent_review_read").lists(M.views())) do
+    if l.store == store and l.name == c.branch then
+      return l.view
+    end
+  end
+end
+
 --- The diff of a stop of a reading list: always in the tab its list belongs to.
 ---@return AgentReviewTarget?
 function M.stop_target(item)

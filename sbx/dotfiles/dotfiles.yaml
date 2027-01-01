@@ -29,12 +29,12 @@ displayName: Personal dotfiles (stevenpelley)
 description: >-
   Clones the Dotfiles repository to /home/agent/Dotfiles and runs its installer,
   linking bash/vim/nvim/zellij configuration into $HOME. Provides oh-my-bash,
-  Neovim with its plugins, treesitter parsers and LSPs (pyright, vtsls, ruff),
+  Neovim with its plugins, treesitter parsers and LSPs (pyright, vtsls, ruff, gopls),
   zellij, lefthook, gh with gh-stack, and jc/jello/jellex, all as release
   binaries built into the kit image and independent of the workload's
   packages. Kit upgrades inside a running sandbox are simply `git pull` in
   /home/agent/Dotfiles followed by `bash install.sh link`.
-version: "2.0.1"
+version: "2.1.0"
 sourceUrl: https://github.com/stevenpelley/Dotfiles
 # No licenses: the repository carries no license file.
 
@@ -100,6 +100,11 @@ capabilities:
           # the private node (install_node) and the LSP npm packages
           - nodejs.org
           - registry.npmjs.org
+          # the private Go (install_go); gopls and the modules it is built from,
+          # and at runtime the modules of the projects it opens
+          - dl.google.com
+          - proxy.golang.org
+          - sum.golang.org
       runtime:
         allow: *dotfiles-hosts
 

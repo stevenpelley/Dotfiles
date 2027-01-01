@@ -12,8 +12,8 @@
 # symlinks, ~/.oh-my-bash, ~/.terminfo, and ~/.local with every tool as a
 # release binary (nvim, tree-sitter, gh + gh-stack, zellij, lefthook), a
 # private uv and node (~/.local/opt), the Python tools as uv tools on a
-# uv-managed Python, the LSPs on the private node, and the nvim plugins and
-# treesitter parsers at the commits in config/nvim/lazy-lock.json.
+# uv-managed Python, the LSPs on the private node, gopls with a private Go,
+# and the nvim plugins and treesitter parsers at the commits in config/nvim/lazy-lock.json.
 #
 # Workload-neutral: it is built on plain Ubuntu, not on any agent's image, and
 # uses nothing from the workload but a glibc and the `agent` user. Contract
@@ -97,6 +97,7 @@ RUN --network=none set -eu; \
     su -l agent -c 'set -e; \
       for t in nvim tree-sitter gh zellij jc ruff pyright vtsls; do "$t" --version > /dev/null; done; \
       lefthook version > /dev/null; \
+      gopls version > /dev/null; ~/.local/opt/go/bin/go version > /dev/null; \
       for t in jello jellex; do test -x ~/.local/bin/$t; ~/.local/share/uv/tools/$t/bin/python -c "import $t"; done; \
       nvim --headless "+lua for _, l in ipairs({\"python\",\"lua\",\"bash\"}) do assert(vim.treesitter.language.add(l), l) end" +qa'; \
     mv /usr/bin/cc.hidden /usr/bin/cc; \

@@ -26,7 +26,8 @@ ssh disconnects but not VM restarts).
   tree-sitter CLI's minimum); the overlay is `/home/agent` only. Every tool is
   a release binary under `~/.local`, Python tools are uv tools on a private uv
   and uv-managed Python, the LSPs run on a private node (`~/.local/opt`, with
-  `libatomic.so.1` and an rpath patched in for arm64), and the nvim plugins
+  `libatomic.so.1` and an rpath patched in for arm64), gopls is built with a
+  private Go (`~/.local/opt/go`, which it needs at runtime), and the nvim plugins
   and treesitter parsers are prebuilt (workloads have no C compiler). The
   build checks that `install.sh install` is a no-op offline and that the
   tools run without the build-only packages. The install hook sets the login
@@ -203,7 +204,8 @@ ssh disconnects but not VM restarts).
   capability in `sbx/dotfiles/dotfiles.yaml` (currently github.com,
   api.github.com, objects.githubusercontent.com, release-assets.githubusercontent.com,
   codeload.github.com, raw.githubusercontent.com, pypi.org, files.pythonhosted.org,
-  nodejs.org, registry.npmjs.org) or provisioning
+  nodejs.org, registry.npmjs.org, dl.google.com, proxy.golang.org,
+  sum.golang.org) or provisioning
   fails on fresh sandboxes. Kit install hooks run as **root** — anything
   that must land in `/home/agent` goes through `su -l agent -c '...'`.
 

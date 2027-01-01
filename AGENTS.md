@@ -56,7 +56,8 @@ ssh disconnects but not VM restarts).
   lost updates or failed with SQLite, with lock files and with files replaced
   by a rename. It also appends every change to a permanent log, described
   there. The log holds code and comments from private repositories: never
-  commit any of it
+  commit any of it. `agent_review_talk.lua` runs `claude` for the live conversation
+  about tags
 - `config/nvim/lua/diffview_stack.lua` — `:DiffviewStack`, one diffview tab
   per branch of a PR stack, each in its own detached review worktree under
   `~/.cache/nvim/diffview-stack/` (see `config/nvim/README.md`). Comments
@@ -122,7 +123,10 @@ ssh disconnects but not VM restarts).
     also restack and re-run `DiffviewStack`, then `:ReviewGo <id>`. Also
     run several `review.py reply` at once. diffview sets a file's `symbol` only
     when it is first opened: test jumps to files not opened yet. Point
-    `XDG_STATE_HOME` at a temp dir, or the test comments end up in the real log
+    `XDG_STATE_HOME` at a temp dir, or the test comments end up in the real
+    log. Put a fake `claude` first on `PATH`, or tags call the model; for a real
+    run, check the first message's `cache_read_input_tokens`: removing or adding
+    a tool, or another model name, makes the fork miss the author's cache
   - skill/instruction links: run `link_agent_skills` and
     `link_agent_instructions` with `HOME` pointed at a temp dir
   - mcpcli: `uv run --no-project python -m py_compile` on `mcpcli.py`, and

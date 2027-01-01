@@ -7,7 +7,9 @@ agent_review.lua describes the fields of a comment.
     review.py path                       print the store path
     review.py list [--all|--status S] [--json]
     review.py show ID
-    review.py reply ID -m TEXT           answer/ask without changing status
+    review.py reply ID -m TEXT           add to the thread; the comment stays open
+    review.py reply ID --discuss -m TEXT the same, and the user has the next word:
+                                         the comment is not approved (any more)
     review.py resolve ID -m TEXT [--commit SHA]
     review.py wontfix ID -m TEXT
     review.py reopen ID [-m TEXT]
@@ -36,8 +38,8 @@ is one change:
     v, at     1, and the time it is ordered by (see append)
     by        "user" | "agent"
     id        the comment
-    event     "add" | "edit" | "reply" | "resolve" | "wontfix" | "reopen" |
-              "delete" | "prune" | "import"
+    event     "add" | "edit" | "reply" | "approve" | "discuss" | "resolve" |
+              "wontfix" | "reopen" | "delete" | "prune" | "import"
     comment   for add and import: the whole comment
     set       fields to change, e.g. {"status": "resolved"}; null removes one
     reply     to add to the thread
@@ -439,14 +441,22 @@ def render_thread(c: dict) -> list[str]:
     out.extend(f"  {line}" for line in (c.get("body") or "").splitlines())
     for r in c.get("replies") or []:
         fixed = f", fix {short(r['commit'])}" if r.get("commit") else ""
-        out.append(f"reply from {r.get('by', '?')} ({r.get('at', '')}{fixed}):")
+        by = r.get("by", "?") + (", live" if r.get("live") else "")
+        out.append(f"reply from {by} ({r.get('at', '')}{fixed}):")
         out.extend(f"  {line}" for line in (r.get("body") or "").splitlines())
     return out
 
 
+def status(c: dict) -> str:
+    """open comments: "approved" to be changed, or "live", still being discussed."""
+    if c.get("status") != "open":
+        return c.get("status", "?")
+    return "approved" if c.get("state") == "approved" else "live: not approved"
+
+
 def render(c: dict, repo: str | None) -> str:
     out = [
-        f"## {c['id']} [{c.get('status', '?')}] {c.get('path')}:{c.get('line_start')}-{c.get('line_end')}"
+        f"## {c['id']} [{status(c)}] {c.get('path')}:{c.get('line_start')}-{c.get('line_end')}"
         + (f"  ({c['context']})" if c.get("context") else "")
     ]
     side = c.get("side", "new")
@@ -497,6 +507,8 @@ def main() -> None:
         sp.add_argument("--by", default="agent")
         if name in ("reply", "resolve"):
             sp.add_argument("--commit", help="commit containing the fix")
+        if name == "reply":
+            sp.add_argument("--discuss", action="store_true", help="the comment is not approved (any more)")
     sub.add_parser("prune")
     lg = sub.add_parser("log")
     lg.add_argument("text", nargs="?", help="part of the comment, thread, code, context or path; any case")
@@ -570,10 +582,13 @@ def main() -> None:
         reply = {"by": args.by, "body": message, "at": now()} if message else None
         if reply and commit:
             reply["commit"] = commit
-        status = {"resolve": "resolved", "wontfix": "wontfix", "reopen": "open"}.get(args.cmd)
-        what = {"set": {"status": status} if status else None, "reply": reply}
+        closed = {"resolve": "resolved", "wontfix": "wontfix", "reopen": "open"}.get(args.cmd)
+        fields = {"status": closed} if closed else {}
+        if getattr(args, "discuss", False):
+            fields["state"] = "live"
+        what = {"set": fields, "reply": reply}
         save_change(path, args.cmd, args.by, c, what)
-        print(f"{c['id']}: {c['status']}")
+        print(f"{c['id']}: {status(c)}")
 
 
 if __name__ == "__main__":

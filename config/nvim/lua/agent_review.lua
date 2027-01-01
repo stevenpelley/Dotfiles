@@ -20,6 +20,10 @@
 -- Schema (all optional fields are omitted rather than null):
 --   id          "r" + 6 hex chars
 --   status      "open" | "resolved" | "wontfix"
+--   state       of an open comment: "approved": address-review makes the change,
+--               and replies are notes for it; "live": still being discussed, and
+--               nothing is changed yet. Comments older than this have none, and
+--               count as live
 --   created     ISO-8601 UTC
 --   repo        worktree toplevel the comment was made in; may be another
 --               worktree than the agent's, e.g. a :DiffviewStack review
@@ -39,7 +43,8 @@
 --               "UNCOMMITTED" for working-tree changes). old side: commits
 --               between rev and other_rev touching the file.
 --   body        the comment text
---   replies     [{ by = "user" | "agent", body, at, commit? }]
+--   replies     [{ by = "user" | "agent", body, at, commit?, live? }]; live: from
+--               the conversation in agent_review_talk.lua, not address-review
 --   tag         what was chosen in the tag menu, e.g. "complex" (see TAGS)
 --   stage       "tagged": only the tag was chosen, and `body` is its label. Gone
 --               once the user edits the comment or replies in their own words
@@ -53,6 +58,8 @@
 -- The comments panel and :ReviewGo are in agent_review_panel.lua.
 
 local M = {}
+
+local talk = require("agent_review_talk")
 
 local api = vim.api
 local ns = api.nvim_create_namespace("agent_review")
@@ -195,11 +202,11 @@ local function load(store)
 end
 
 -- Saves one change to a comment. what: { comment } for a new one, else { set } to
--- change fields (vim.NIL removes one) and { reply } to add to the thread. event
--- is one of those in review.py. Raises an error if it cannot be saved. Returns
+-- change fields (vim.NIL removes one) and { reply } to add to the thread; and by,
+-- if it is not the user's. event is one of those in review.py. Raises an error if it cannot be saved. Returns
 -- the comment as it is now (or was, if deleted), or false if it is gone.
 local function change(store, event, id, what)
-  local input = vim.tbl_extend("error", { event = event, id = id, by = "user" }, what or {})
+  local input = vim.tbl_extend("force", { event = event, id = id, by = "user" }, what or {})
   local saved = review_py(store, { "change" }, vim.json.encode(input))
   if not saved then
     vim.notify("review: comment " .. id .. " no longer exists", vim.log.levels.WARN)
@@ -444,9 +451,13 @@ local function input_buffer(initial, close, on_submit)
       end
     end,
   })
-  vim.keymap.set({ "n", "i" }, "<C-s>", function()
-    submit(function(fn) fn() end)
-  end, { buffer = buf, desc = "Save" })
+  -- Cmd-S and Alt-S too: unmapped, nvim takes them for a plain s, which deletes a
+  -- character
+  for _, lhs in ipairs({ "<C-s>", "<D-s>", "<M-s>" }) do
+    vim.keymap.set({ "n", "i", "v" }, lhs, function()
+      submit(function(fn) fn() end)
+    end, { buffer = buf, desc = "Save" })
+  end
   return buf
 end
 
@@ -604,6 +615,10 @@ end
 
 -- actions ----------------------------------------------------------------------
 
+local function is_approved(c)
+  return c.state == "approved"
+end
+
 -- Captures lines s..e of the current window now. Returns save(body, extra),
 -- which stores a comment on them, and a title.
 local function capture(s, e)
@@ -654,7 +669,7 @@ local function capture(s, e)
 end
 
 --- Write a comment on lines s..e (1-based, inclusive) of the current window, in
---- the panel.
+--- the panel. It is approved unless the user switches it to live there.
 function M.add(s, e)
   local panel = require("agent_review_panel")
   local loc = locate()
@@ -663,7 +678,13 @@ function M.add(s, e)
   end
   local save_comment, title = capture(s, e)
   if loc and save_comment then
-    panel.comment(vim.tbl_extend("force", loc, { line_start = s, line_end = e }), title, save_comment)
+    panel.comment(vim.tbl_extend("force", loc, { line_start = s, line_end = e }), title, function(body, state)
+      local c, store = save_comment(body, { state = state })
+      if talk.is_live(c) then
+        talk.send(c, store)
+      end
+      return c, store
+    end)
   end
 end
 
@@ -714,14 +735,19 @@ local function pick_tag(fn)
   api.nvim_create_autocmd("WinLeave", { buffer = buf, once = true, callback = function() vim.schedule(close) end })
 end
 
---- Tag lines s..e: saved at once, to be discussed later. Without a name, asks.
+--- Tag lines s..e: saved at once, then answered in the panel by the live agent,
+--- if there is one. The cursor stays in the code. Without a name, asks.
 function M.tag(s, e, name)
   local save_comment = capture(s, e)
   if not save_comment then
     return
   end
   local function save_tag(t)
-    save_comment(t.body, { tag = t.name, stage = "tagged" })
+    local c, store = save_comment(t.body, { tag = t.name, stage = "tagged", state = "live" })
+    if talk.is_live(c) then
+      talk.send(c, store)
+      require("agent_review_panel").show_comment({ c = c, store = store, top = c.repo })
+    end
   end
   if not name or name == "" then
     pick_tag(save_tag)
@@ -738,27 +764,65 @@ end
 
 function M.edit()
   with_comment_at_cursor(function(c, store)
-    require("agent_review_panel").edit({ c = c, store = store, top = locate().top }, function(body)
-      local saved = change(store, "edit", c.id, { set = { body = body, stage = vim.NIL } })
+    require("agent_review_panel").edit({ c = c, store = store, top = locate().top }, function(body, state)
+      local saved = change(store, "edit", c.id, { set = { body = body, stage = vim.NIL, state = state } })
+      if saved and talk.is_live(saved) and (body ~= vim.trim(c.body or "") or is_approved(c)) then
+        talk.send(saved, store)
+      end
       M.refresh()
       return saved
     end)
   end)
 end
 
-local function add_reply(c, store, body)
+-- state: as chosen while writing the reply
+local function add_reply(c, store, body, state)
   local saved = change(store, "reply", c.id, {
     reply = { by = "user", body = body, at = now() },
-    set = { status = "open", stage = vim.NIL },
+    set = { status = "open", stage = vim.NIL, state = state },
   })
+  if saved and talk.is_live(saved) then
+    talk.send(saved, store)
+  end
   M.refresh()
   return saved
+end
+
+-- from the live conversation
+local function add_agent_reply(c, store, body)
+  for _, current in ipairs(load(store)) do
+    if current.id == c.id and is_approved(current) then
+      return -- while the agent was answering: what was approved is the thread without this
+    end
+  end
+  change(store, "reply", c.id, { by = "agent", reply = { by = "agent", body = body, at = now(), live = true } })
+  M.refresh()
 end
 
 local function toggle(c, store)
   -- what the user saw decides, even if the agent has changed it since
   local closing = c.status == "open"
   change(store, closing and "resolve" or "reopen", c.id, { set = { status = closing and "resolved" or "open" } })
+  M.refresh()
+end
+
+-- Switch an open comment between approved and live.
+local function toggle_approved(c, store)
+  if c.status ~= "open" then
+    vim.notify("review: " .. c.id .. " is closed; reply to it to reopen it")
+    return
+  end
+  local approve = not is_approved(c)
+  local saved = change(store, approve and "approve" or "discuss", c.id,
+    { set = { state = approve and "approved" or "live", stage = approve and vim.NIL or nil } })
+  if approve then
+    talk.cancel(c.id)
+  elseif saved and talk.is_live(saved) then
+    local last = saved.replies and saved.replies[#saved.replies]
+    if not last or last.by == "user" then
+      talk.send(saved, store)
+    end
+  end
   M.refresh()
 end
 
@@ -786,7 +850,7 @@ end
 -- the whole comment thread as markdown
 local function thread_lines(c)
   local lines = {
-    string.format("**%s** · %s · %s %s:%d-%d", c.id, c.status, short(c.rev), c.path, c.line_start, c.line_end),
+    string.format("**%s** · %s · %s %s:%d-%d", c.id, c.status == "open" and (is_approved(c) and "approved" or "live") or c.status, short(c.rev), c.path, c.line_start, c.line_end),
   }
   if c.tag then
     table.insert(lines, "tag: " .. c.tag .. (c.stage == "tagged" and " (not discussed yet)" or ""))
@@ -827,13 +891,18 @@ M._core = {
   first_line = first_line,
   thread_lines = thread_lines,
   add_reply = add_reply,
+  add_agent_reply = add_agent_reply,
   input_buffer = input_buffer,
   toggle = toggle,
+  is_approved = is_approved,
+  toggle_approved = toggle_approved,
 }
 
 -- setup ------------------------------------------------------------------------
 
-function M.setup()
+---@param opts? { live?: boolean } live = false: tags are saved without a conversation
+function M.setup(opts)
+  talk.setup(opts or {})
   local panel = require("agent_review_panel")
   local cmd = api.nvim_create_user_command
   cmd("ReviewComment", function(o) M.add(o.line1, o.line2) end, { range = true, desc = "Add review comment" })

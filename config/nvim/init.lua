@@ -155,7 +155,14 @@ require("lazy").setup({
           return vim.lsp.rpc.start({ exe, "server" }, dispatchers)
         end,
       })
-      vim.lsp.enable({ "pyright", "ruff", "vtsls" })
+      -- gopls and lspconfig's root_dir for it both run `go`. Where PATH has
+      -- none, use the private one install.sh keeps; appended, so a go of the
+      -- project or machine wins.
+      local private_go = vim.env.HOME .. "/.local/opt/go/bin"
+      if vim.fn.executable("go") == 0 and vim.uv.fs_stat(private_go .. "/go") then
+        vim.env.PATH = vim.env.PATH .. ":" .. private_go
+      end
+      vim.lsp.enable({ "pyright", "ruff", "vtsls", "gopls" })
     end,
   },
 

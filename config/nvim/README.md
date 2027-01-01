@@ -16,9 +16,10 @@ hierarchy, diffs) without the IDE. Plain `nvim` uses this config.
   main branch uses them to build parsers. `install.sh` builds the parsers
   listed in `treesitter-languages` (and restores the plugins from
   `lazy-lock.json`), so the sandbox kit image ships them prebuilt.
-- `pyright` + `ruff` (Python), `vtsls` (TypeScript/JS) on PATH — installed
-  automatically by `install.sh` (brew on macOS; on Linux a private node for
-  the LSPs and uv tools for ruff).
+- `pyright` + `ruff` (Python), `vtsls` (TypeScript/JS), `gopls` (Go) on PATH —
+  installed automatically by `install.sh` (brew on macOS; on Linux a private
+  node for pyright and vtsls, a private Go that builds gopls, and uv tools for
+  ruff).
 - `git` (lazy.nvim clones plugins)
 - `lazygit` (optional, for `<leader>gg`)
 
@@ -60,7 +61,7 @@ Full reset (config survives, it lives in Dotfiles):
 rm -rf ~/.local/share/nvim ~/.local/state/nvim ~/.cache/nvim
 ```
 
-## Python and TypeScript environments
+## Python, TypeScript and Go environments
 
 - **pyright** prefers the project's own interpreter: `<project root>/.venv/bin/python`
   if present (or `$VIRTUAL_ENV`), so imports resolve against the venv's
@@ -76,6 +77,9 @@ rm -rf ~/.local/share/nvim ~/.local/state/nvim ~/.cache/nvim
   setting — the venv preference is implemented by launching the venv's ruff.
   Ruff itself doesn't resolve imports (that's pyright's job), so this only
   controls which ruff version and configuration engine runs.
+- **gopls** runs the `go` on nvim's PATH, falling back to the private one in
+  `~/.local/opt/go`. It downloads modules the project needs that are not in the
+  module cache yet.
 
 ## Plugins
 
@@ -83,7 +87,7 @@ rm -rf ~/.local/share/nvim ~/.local/state/nvim ~/.cache/nvim
 |---|---|
 | lazy.nvim | plugin manager; plugins declared in `init.lua`, pinned by `lazy-lock.json` |
 | nvim-treesitter (`main` branch, commit pinned in `lazy-lock.json`) | installs parsers/queries; highlighting itself is Neovim's (`vim.treesitter.start` on `FileType`). Supports only the latest stable nvim — bump with `NVIM_VERSION` |
-| nvim-lspconfig | server configs; enables `pyright`, `ruff`, `vtsls` |
+| nvim-lspconfig | server configs; enables `pyright`, `ruff`, `vtsls`, `gopls` |
 | blink.cmp | completion (pure-Lua fuzzy, no native build) |
 | telescope.nvim | pickers: files, grep, symbols, references, calls, help, keymaps, commands |
 | gitsigns.nvim | gutter marks + hunk staging |

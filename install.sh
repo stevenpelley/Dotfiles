@@ -353,6 +353,11 @@ PYTHON_TOOLS="jc jello jellex ruff"
 LSP_NPM_PACKAGES="pyright @vtsls/language-server typescript"
 LSP_BINS="pyright pyright-langserver vtsls"
 LSP_PREFIX=~/.local/share/dotfiles/lsp
+# gopls has no release binaries, so without brew it is built with a private
+# Go. That Go stays: gopls runs `go` to load packages. It is not on PATH;
+# config/nvim/init.lua falls back to it (~/.local/opt/go) when PATH has no go.
+GO_VERSION=1.27.5
+GOPLS_VERSION=v0.25.0
 
 # release-asset OS name, shared by the neovim and tree-sitter release naming
 release_os() {
@@ -556,8 +561,9 @@ install_python_tools() {
   done
 }
 
-# The nvim config needs pyright, vtsls (+ typescript) and ruff (a Python tool)
-# on PATH. With brew: brew's pyright, vtsls from any npm. Otherwise the npm
+# The nvim config needs pyright, vtsls (+ typescript), gopls (+ go) and ruff (a
+# Python tool) on PATH. With brew: brew's pyright, go and gopls, vtsls from any
+# npm. Otherwise gopls is built with the private Go (install_gopls), the npm
 # packages go into LSP_PREFIX with the private node, and each of LSP_BINS gets
 # a ~/.local/bin wrapper that runs it on that node (their #!/usr/bin/env node
 # would pick whatever node is on PATH, if any).
@@ -566,14 +572,58 @@ lsp_wrapper() {
     "'$NODE_DIR/bin/node'" "'$LSP_PREFIX/node_modules/.bin/$1'"
 }
 
+install_go() {
+  local dir=~/.local/opt/go-${GO_VERSION}
+  if [ "$(cat "$dir/VERSION" 2> /dev/null | head -1)" != "go${GO_VERSION}" ] || ! "$dir/bin/go" version > /dev/null 2>&1; then
+    local os arch
+    case "$(uname -s)" in
+      Linux)  os=linux ;;
+      Darwin) os=darwin ;;
+      *) echo "go: unsupported OS $(uname -s), skipping"; return 1 ;;
+    esac
+    case "$(uname -m)" in
+      x86_64)          arch=amd64 ;;
+      aarch64 | arm64) arch=arm64 ;;
+      *) echo "go: unsupported arch $(uname -m), skipping"; return 1 ;;
+    esac
+    mkdir -p "$dir"
+    if ! fetch "https://dl.google.com/go/go${GO_VERSION}.${os}-${arch}.tar.gz" |
+      tar xz -C "$dir" --strip-components=1; then
+      echo "go: download/extract of ${GO_VERSION} failed"
+      return 1
+    fi
+    "$dir/bin/go" version
+  fi
+  [ "$(readlink ~/.local/opt/go)" = "go-${GO_VERSION}" ] || ln -sfn "go-${GO_VERSION}" ~/.local/opt/go
+}
+
+# The module and build caches go to a temp dir: they are several times the
+# size of gopls and would end up in the kit image.
+install_gopls() {
+  install_go
+  case "$(~/.local/bin/gopls version 2> /dev/null)" in *" ${GOPLS_VERSION}"*) return 0 ;; esac
+  echo "gopls: building ${GOPLS_VERSION}"
+  local tmp status=0
+  tmp=$(mktemp -d)
+  mkdir -p ~/.local/bin
+  GOENV=off GOTOOLCHAIN=local GOFLAGS=-modcacherw GOPATH="$tmp/gopath" GOCACHE="$tmp/cache" GOBIN=~/.local/bin \
+    ~/.local/opt/go/bin/go install "golang.org/x/tools/gopls@${GOPLS_VERSION}" || status=$?
+  rm -rf "$tmp"
+  [ "$status" = 0 ] || { echo "gopls: build of ${GOPLS_VERSION} failed"; return "$status"; }
+  ~/.local/bin/gopls version
+}
+
 install_lsps() {
   if command -v brew > /dev/null; then
+    command -v go > /dev/null || brew install go
+    command -v gopls > /dev/null || brew install gopls
     command -v pyright-langserver > /dev/null || brew install pyright
     if ! command -v vtsls > /dev/null && command -v npm > /dev/null; then
       npm install -g @vtsls/language-server typescript
     fi
     return
   fi
+  install_gopls
   install_node
   local b
   for b in $LSP_BINS; do
@@ -794,12 +844,12 @@ install_commons() {
 }
 
 # Moves the unpinned tools to their latest releases. The pinned ones (nvim,
-# tree-sitter, zellij and lefthook from GitHub, gh, uv, node) change only with
-# their *_VERSION above, and nvim plugins only with lazy-lock.json.
+# tree-sitter, zellij and lefthook from GitHub, gh, uv, node, go, gopls) change
+# only with their *_VERSION above, and nvim plugins only with lazy-lock.json.
 upgrade_tools() {
   local f ext
   if command -v brew > /dev/null; then
-    for f in gh pyright zellij lefthook pipx; do
+    for f in gh pyright go gopls zellij lefthook pipx; do
       ! brew list --formula "$f" > /dev/null 2>&1 || brew upgrade "$f"
     done
     ! command -v pipx > /dev/null || pipx upgrade-all

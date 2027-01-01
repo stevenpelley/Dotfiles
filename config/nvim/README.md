@@ -125,9 +125,18 @@ viewed, side, path, line range, the code itself, the enclosing
 function/class (treesitter) and the commits that introduced those lines (git
 blame), so a whole PR stack can be reviewed in one diff. Then tell the agent
 "I've reviewed, address the comments" — the `address-review` skill
-(`~/Dotfiles/agents/skills`) reads them, adds a fix commit to the PR branch
-each comment belongs to (unless the comment says otherwise), restacks the
-branches above it, and replies to each comment.
+(`~/Dotfiles/agents/skills`) reads them, answers your questions and presents a
+plan. Discuss it, in the session or with `<leader>rr`. Only once you approve
+does it add a fix commit to the PR branch each comment belongs to (unless the
+comment says otherwise), restack the branches above it, and reply to each
+comment.
+
+Tags you can write in a comment or reply:
+
+| Tag | Meaning |
+|---|---|
+| `@no-approval` | make this change without discussing it or waiting for approval |
+| `@workflow-feedback` | the text after it is feedback on the review workflow itself; the agent does not act on it. `review.py prune` deletes it along with other closed comments |
 
 | Keys / command | Action |
 |---|---|

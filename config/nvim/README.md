@@ -287,8 +287,12 @@ and prints the `:DiffviewStack` command that opens them. Comments, tags, live th
 questions and reading lists work as on your own changes, except:
 
 - Approving a comment (`L`) means that it may be posted on the PR. Nobody changes the
-  code: `address-review` leaves these comments out. **Posting them is not built yet**;
-  they wait in the panel under "Approved: to post on someone else's PR".
+  code: `address-review` leaves these comments out.
+- Ask the agent to post the approved comments. It posts them as an **unsubmitted
+  review** from the GitHub or GitLab account that is logged in there: only you see it,
+  and you submit it on the site. Text that an agent wrote begins with `[Agent]`. Posted
+  comments move to a group of their own in the panel. If you change and approve one
+  again before you submit, ask again, and it is updated.
 - The live agent ends its answers with the text to post, after "To post:", not with a
   proposal for a change. If there is none in the thread, your comment itself is the
   text.

@@ -9,7 +9,7 @@ what an agent finds in it.
     pr.py add BRANCH --model M   store the comments on stdin as findings of an agent
     pr.py remove PR              delete its branch and record; its comments stay
 
-Nothing here writes to GitHub or GitLab. Run it inside the repository, or pass
+Nothing here writes to GitHub or GitLab: that is post.py. Run it inside the repository, or pass
 --repo DIR.
 
 Input of add. Lines are of the file on the branch; with "side": "old", as it was
@@ -87,6 +87,7 @@ class GitHub:
 class GitLab:
     def __init__(self, project: str, repo: str | None):
         host, _, path = project.partition("/")
+        self.project = project
         self.host, self.api, self.repo = host, "projects/" + path.replace("/", "%2F") + "/merge_requests", repo
 
     def call(self, path: str) -> object:

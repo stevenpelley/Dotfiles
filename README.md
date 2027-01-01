@@ -23,10 +23,6 @@ bash ~/Dotfiles/install.sh all
 | `bash install.sh upgrade` | Moves the unpinned tools (brew formulas, pipx/uv tools, LSP npm packages, gh extensions) to their latest releases. |
 | `bash install.sh all` | `install`, then `link`, then the nvim plugins and parsers. |
 
-Order matters: the oh-my-bash installer replaces `~/.bashrc` with its own file,
-so `link` must run *after* it — which is why `all` exists. Re-run `link`
-any time the installer or a tool has clobbered a symlink.
-
 What gets linked
 ----------------
 

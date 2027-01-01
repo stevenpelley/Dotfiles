@@ -6,6 +6,8 @@ agent_review.lua describes the fields of a comment.
 
     review.py path                       print the store path
     review.py list [--all|--status S] [--json]
+                                         without the comments on other people's PRs
+    review.py list --pr [PR] [...]       only those, of one PR (number or branch) or all
     review.py show ID
     review.py reply ID -m TEXT           add to the thread; the comment stays open
     review.py reply ID --discuss -m TEXT the same, and the user has the next word:
@@ -53,6 +55,18 @@ is one change:
 A comment is its add with all later changes applied. Changes made on two
 machines at once are therefore both kept.
 
+Other people's PRs: the review-pr skill's pr.py fetches them, and keeps a record of
+each in <git-common-dir>/agent-review/prs/<branch, URL-quoted>.json, which Neovim
+reads too:
+
+    v, branch   1, and the local branch, review/<number>-<their branch>
+    number, url, title, author
+    base        the ref it is compared with: of the remote, or of the PR below
+    heads       the commits it has been at when fetched, the newest last
+
+A comment on such a PR has `pr` {number, url, title, author, branch}. Approving it
+means that it may be posted there; nobody changes the code for it.
+
 Every change is also appended to a permanent log, which outlives the clone and
 `prune`: ${XDG_STATE_HOME:-~/.local/state}/agent-review/<month>.<host>-<boot id>.jsonl.
 Several sandboxes may mount it, so again each machine has its own files. A line:
@@ -77,9 +91,11 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 
 STORE_DIR = "agent-review"
 CHANGES_DIR = "changes"
+PRS_DIR = "prs"
 OLD_FILE = "comments.jsonl"  # the store until 2026-12, imported when found
 STATUSES = ("open", "resolved", "wontfix")
 TANGENT = "tangent"  # kind of a question on the side, which only Neovim handles
@@ -264,14 +280,38 @@ def log_dir() -> str:
     return os.path.join(state, "agent-review")
 
 
+def remote_name(url: str) -> str | None:
+    """A remote's URL as host/path, without any credentials."""
+    m = re.match(r"\w[\w+.-]*://([^/]+)/(.+)$", url) or re.match(r"([^/:]+):(.+)$", url)
+    return m[1].rpartition("@")[2] + "/" + m[2].rstrip("/").removesuffix(".git") if m else None
+
+
 def project_name(store: str) -> str:
-    """The origin remote as host/path without any credentials, else the clone's name."""
+    """The origin remote as host/path, else the clone's name."""
     common = os.path.dirname(os.path.dirname(store))
     url = git("config", "--get", "remote.origin.url", cwd=common) or ""
-    m = re.match(r"\w[\w+.-]*://([^/]+)/(.+)$", url) or re.match(r"([^/:]+):(.+)$", url)
-    if m:
-        return m[1].rpartition("@")[2] + "/" + m[2].rstrip("/").removesuffix(".git")
-    return os.path.basename(common.removesuffix("/.git"))
+    return remote_name(url) or os.path.basename(common.removesuffix("/.git"))
+
+
+def pr_path(store: str, branch: str) -> str:
+    return os.path.join(os.path.dirname(store), PRS_DIR, urllib.parse.quote(branch, safe="") + ".json")
+
+
+def read_pr(store: str, branch: str) -> dict | None:
+    """The record of someone else's PR, if that is what this branch is."""
+    try:
+        return json.loads(read_retrying(pr_path(store, branch))) if os.path.exists(pr_path(store, branch)) else None
+    except ValueError:
+        sys.exit(f"review.py: damaged file {pr_path(store, branch)}; fetch the PR again after deleting it")
+
+
+def pr_field(record: dict) -> dict:
+    """What a comment says about the PR it is on."""
+    return {k: record[k] for k in ("number", "url", "title", "author", "branch")}
+
+
+def is_on_pr(c: dict, pr: str) -> bool:
+    return bool(c.get("pr")) and pr.lstrip("#!") in ("", str(c["pr"].get("number")), c["pr"].get("branch"))
 
 
 def write_log(store: str, event: str, by: str, comment: dict) -> None:
@@ -367,6 +407,7 @@ def render_logged(c: dict) -> str:
     out = [f"## {c['id']} [{kind}{state}] {c['project']} {where(c)}"]
     out[0] += f"  ({c['context']})" if c.get("context") else ""
     branch = c.get("branch") or (c.get("head") if not is_sha(c.get("head")) else None)
+    out.extend(render_origin(c))
     viewed = [] if c.get("scope") or not c.get("path") else [f"{short(c.get('rev'))} ({c.get('side', 'new')} side)"]
     viewed.append(f"HEAD {short(c.get('head_sha'))}" + (f" ({branch})" if branch else ""))
     out.append("viewed: " + ", ".join(viewed))
@@ -411,18 +452,32 @@ def stack_branches(top: str, repo: str | None) -> list[str]:
     return sorted(names, key=lambda n: int(git("rev-list", "--count", f"{trunk}..{n}", cwd=repo) or 0))
 
 
+def pr_stack(store: str, top: str) -> list[str]:
+    """The same for someone else's PRs. Empty if top is not one."""
+    names: list[str] = []
+    record = read_pr(store, top)
+    while record and record["branch"] not in names:
+        names.insert(0, record["branch"])
+        record = read_pr(store, record["base"])
+    return names
+
+
 def general_comment(args: argparse.Namespace) -> dict:
     """A new comment on a PR or a stack, from the arguments of `add`."""
+    store = args.store or store_path(args.repo)
     if args.pr:
         fields = {"scope": "branch", "branch": args.pr}
     else:
-        branches = stack_branches(args.stack, args.repo)
+        branches = pr_stack(store, args.stack) or stack_branches(args.stack, args.repo)
         if not branches:
             sys.exit(f"review.py: no branches between the trunk and {args.stack}")
         fields = {"scope": "stack", "branch": branches[-1], "branches": branches}
     sha = git("rev-parse", "--verify", "-q", f"refs/heads/{fields['branch']}", cwd=args.repo)
     if not sha:
         sys.exit(f"review.py: no branch {fields['branch']}")
+    record = read_pr(store, fields["branch"])
+    if record:
+        fields["pr"] = pr_field(record)
     return {
         "id": "r" + secrets.token_hex(3),
         "status": "open",
@@ -483,6 +538,17 @@ def short(rev: str | None) -> str:
     return rev[:8] if is_sha(rev) else (rev or "?")
 
 
+def render_origin(c: dict) -> list[str]:
+    """Whose PR it is on, and who wrote it, unless both are the user's."""
+    out = []
+    if c.get("pr"):
+        out.append("on the PR of {author}: {title} ({url})".format(**c["pr"]))
+    if c.get("author") == "agent":
+        model = (c.get("agent") or {}).get("model")
+        out.append("written by an agent" + (f" ({model})" if model else "") + ", not by the user")
+    return out
+
+
 def render_thread(c: dict) -> list[str]:
     out = []
     if c.get("tag"):
@@ -504,10 +570,12 @@ def render_thread(c: dict) -> list[str]:
 
 
 def status(c: dict) -> str:
-    """open comments: "approved" to be changed, or "live", still being discussed."""
+    """open comments: "approved" to be changed or posted, or "live", still being discussed."""
     if c.get("status") != "open":
         return c.get("status", "?")
-    return "approved" if c.get("state") == "approved" else "live: not approved"
+    if c.get("state") != "approved":
+        return "live: not approved"
+    return "approved for posting" if c.get("pr") else "approved"
 
 
 def render(c: dict, repo: str | None) -> str:
@@ -515,6 +583,7 @@ def render(c: dict, repo: str | None) -> str:
         f"## {c['id']} [{status(c)}] {where(c)}"
         + (f"  ({c['context']})" if c.get("context") else "")
     ]
+    out.extend(render_origin(c))
     if c.get("scope"):
         return "\n".join([*out, f"when at: {describe_commit(c.get('head_sha', '?'), repo)}", *render_thread(c)])
     side = c.get("side", "new")
@@ -523,7 +592,7 @@ def render(c: dict, repo: str | None) -> str:
         viewed += f", diffed against {short(c['other_rev'])}"
     viewed += ")"
     out.append(viewed)
-    if c.get("repo") or c.get("head_sha") or c.get("head"):
+    if c.get("repo"):
         place = f"reviewed in worktree: {c.get('repo', '?')}"
         here = git("rev-parse", "--show-toplevel", cwd=repo)
         if c.get("repo") and here and os.path.realpath(c["repo"]) != os.path.realpath(here):
@@ -556,6 +625,7 @@ def main() -> None:
     ls.add_argument("--all", action="store_true")
     ls.add_argument("--status", choices=STATUSES)
     ls.add_argument("--json", action="store_true")
+    ls.add_argument("--pr", nargs="?", const="", metavar="PR", help="comments on other people's PRs: all, or of one")
     show = sub.add_parser("show")
     show.add_argument("id")
     for name in ("reply", "resolve", "wontfix", "reopen"):
@@ -616,6 +686,11 @@ def main() -> None:
         items = load_or_warn(path)
         wanted = None if args.all else (args.status or "open")
         sel = [c for c in items if wanted is None or c.get("status") == wanted]
+        others = sum(1 for c in sel if c.get("pr"))
+        sel = [c for c in sel if (not c.get("pr") if args.pr is None else is_on_pr(c, args.pr))]
+        if args.pr is None and others:
+            print(f"review.py: not listed: {others} on other people's PRs, which the review-pr skill handles",
+                  file=sys.stderr)
         if args.json:
             print(json.dumps(sel, indent=2, ensure_ascii=False))
         elif not sel:

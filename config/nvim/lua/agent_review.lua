@@ -53,6 +53,11 @@
 --               the conversation in agent_review_talk.lua, not address-review.
 --               An answer to a tangent may have `places`: agent_review_places.lua
 --   from        id of the tangent that a comment was made from
+--   author      "agent" for a finding of an agent that reviewed the code, with `agent`
+--               {model, run, session?}; missing for the user's own comments
+--   pr          {number, url, title, author, branch} of the PR, if it is someone else's:
+--               approving the comment then means that it may be posted there, and
+--               address-review leaves it alone. See prs_of
 --   tag         what was chosen in the tag menu, e.g. "complex" (see TAGS)
 --   stage       "tagged": only the tag was chosen, and `body` is its label. Gone
 --               once the user edits the comment or replies in their own words
@@ -222,6 +227,41 @@ local function change(store, event, id, what)
     vim.notify("review: comment " .. id .. " no longer exists", vim.log.levels.WARN)
   end
   return saved or false
+end
+
+-- Other people's PRs that were fetched for review (review-pr skill), as recorded in
+-- <git-common-dir>/agent-review/prs/; review.py describes the fields.
+local function prs_of(store)
+  local dir, out = vim.fs.dirname(store) .. "/prs", {}
+  for name, kind in vim.fs.dir(dir) do
+    if kind == "file" and name:match("^[^.].*%.json$") then
+      local f = io.open(dir .. "/" .. name, "r")
+      local ok, data = pcall(vim.json.decode, f and f:read("*a") or "", { luanil = { object = true, array = true } })
+      if f then
+        f:close()
+      end
+      if ok and type(data) == "table" and data.v == 1 then
+        table.insert(out, data)
+      end
+    end
+  end
+  return out
+end
+
+-- What a comment says about the fetched PR that it is on, or nil. It is found by its
+-- branch, or else by a commit that the PR is or was at: the first of shas that is one.
+local function pr_for(store, branch, shas)
+  local prs, found = prs_of(store), nil
+  for _, pr in ipairs(prs) do
+    found = pr.branch == branch and pr or found
+  end
+  for _, sha in ipairs(shas or {}) do
+    for _, pr in ipairs(prs) do
+      found = found or vim.tbl_contains(pr.heads, sha) and pr or nil
+    end
+  end
+  return found and { number = found.number, url = found.url, title = found.title, author = found.author,
+    branch = found.branch }
 end
 
 local function now()
@@ -532,6 +572,8 @@ local function place(buf, lines, c)
   local last = c.replies and c.replies[#c.replies]
   if not open then
     tag = "[" .. (c.status or "?") .. "] "
+  elseif M.is_finding(c) then
+    tag = "[agent found] "
   elseif last and last.by == "agent" then
     tag = "[agent replied] "
   end
@@ -542,16 +584,45 @@ local function place(buf, lines, c)
   })
 end
 
+local heads = {} ---@type table<string, { at: integer, sha?: string }> by worktree
+
+-- The commit checked out in a worktree. Kept for a moment: a redraw asks often.
+local function head_of(top)
+  local last = heads[top]
+  if not last or vim.uv.now() - last.at > 500 then
+    local out = git({ "rev-parse", "HEAD" }, { cwd = top })
+    last = { at = vim.uv.now(), sha = out and vim.trim(out) }
+    heads[top] = last
+  end
+  return last.sha
+end
+
 -- Does comment c belong to the revision/file shown at loc? WORKTREE and INDEX
--- are per worktree, so those also need the same worktree.
+-- are per worktree, so those also need the same worktree. An agent's finding is on a
+-- commit, and belongs to the files of a worktree that is at that commit too.
 local function matches(c, loc)
-  if c.rev ~= loc.rev or c.path ~= loc.path then
+  if c.path ~= loc.path then
     return false
+  elseif c.rev ~= loc.rev then
+    return c.author == "agent" and c.side == "new" and loc.rev == "WORKTREE" and head_of(loc.top) == c.rev
   end
   if (c.rev == "WORKTREE" or c.rev == "INDEX") and c.repo then
     return c.repo == loc.top
   end
   return true
+end
+
+--- An agent's finding that the user has neither approved, answered nor closed.
+function M.is_finding(c)
+  return c.author == "agent" and c.status == "open" and c.state ~= "approved"
+    and not vim.iter(c.replies or {}):any(function(r) return r.by == "user" end)
+end
+
+--- Findings are not shown while this is set.
+M.hide_findings = false
+
+local function is_hidden(c)
+  return M.hide_findings and M.is_finding(c)
 end
 
 --- Redraw signs for every window in the current tabpage, and the panel.
@@ -564,7 +635,7 @@ function M.refresh()
       if store then
         local lines
         for _, c in ipairs(load(store)) do
-          if matches(c, loc) then
+          if not is_hidden(c) and matches(c, loc) then
             lines = lines or api.nvim_buf_get_lines(loc.buf, 0, -1, false)
             place(loc.buf, lines, c)
           end
@@ -605,7 +676,7 @@ local function with_comment_at_cursor(fn)
   local lines = api.nvim_buf_get_lines(loc.buf, 0, -1, false)
   local hits = {}
   for _, c in ipairs(load(store)) do
-    if matches(c, loc) then
+    if not is_hidden(c) and matches(c, loc) then
       local first, last = anchor(lines, c)
       if line >= first and line <= last then
         table.insert(hits, c)
@@ -677,6 +748,10 @@ local function capture(s, e)
     local out = git({ "for-each-ref", "--points-at", "HEAD", "--format=%(refname:short)", "refs/heads" }, { cwd = loc.top })
     branch = out and out:match("[^\n]+")
   end
+  -- the old side of a stacked PR is the commit of the PR below, so that comes last
+  local shown = loc.side == "old" and { loc.other_rev, head_sha, loc.rev } or { loc.rev, head_sha }
+  local pr = pr_for(store, nil, shown)
+  branch = pr and pr.branch or branch
   local title = string.format("%s %s:%d-%d", short(loc.rev), loc.path, s, e)
   return function(body, extra)
     local c = vim.tbl_extend("error", {
@@ -698,6 +773,7 @@ local function capture(s, e)
       context = context,
       commits = #commits > 0 and commits or nil, -- an empty Lua table would be {} in JSON
       body = body,
+      pr = pr,
     }, extra or {})
     return save_new(store, c, title)
   end, title
@@ -763,6 +839,7 @@ local function add_general(scope, branches)
     branches = scope == "stack" and names or nil,
     repo = top,
     head_sha = full_sha(tip.sha, top),
+    pr = pr_for(store_for(top), tip.name),
   }
   local title = where(fields)
   require("agent_review_panel").comment({ top = top, side = scope }, title, function(body, state)
@@ -801,7 +878,7 @@ function M.about(what)
     })
   end
   for _, c in ipairs(load(store)) do
-    if c.status == "open" then
+    if c.status == "open" and not is_hidden(c) then
       table.insert(choices, {
         name = c.id,
         text = string.format("Thread %s, %s: %s", c.id, where(c), first_line(c.body)),
@@ -885,7 +962,7 @@ end
 
 -- What the record of a tangent says about the code it was asked at.
 local CODE_FIELDS = { "repo", "head", "branch", "head_sha", "rev", "side", "other_rev", "path", "other_path",
-  "line_start", "line_end", "code", "context", "commits" }
+  "line_start", "line_end", "code", "context", "commits", "pr" }
 
 --- Write a review comment on the code where a tangent was asked.
 ---@param item AgentReviewItem
@@ -1050,7 +1127,7 @@ local function toggle_approved(c, store)
     talk.cancel(c.id)
   elseif saved and talk.is_live(saved) then
     local last = saved.replies and saved.replies[#saved.replies]
-    if not last or last.by == "user" then
+    if last and last.by == "user" or not last and saved.author ~= "agent" then
       talk.send(saved, store)
     end
   end
@@ -1084,7 +1161,10 @@ end
 local function thread_lines(c)
   local state = c.status ~= "open" and c.status or is_tangent(c) and "question" or is_approved(c) and "approved" or "live"
   local on = (c.scope or not c.path) and where(c) or string.format("%s %s:%d-%d", short(c.rev), c.path, c.line_start, c.line_end)
-  local lines = { string.format("**%s** · %s · %s", c.id, state, on) }
+  local lines = { string.format("**%s** · %s · %s", c.id, state, on) .. (c.author == "agent" and " · found by an agent" or "") }
+  if c.pr then
+    table.insert(lines, string.format("on #%s of %s: %s", c.pr.number, c.pr.author, c.pr.title))
+  end
   if c.branches then
     table.insert(lines, "PRs: " .. table.concat(c.branches, ", "))
   end
@@ -1141,6 +1221,7 @@ M._core = {
   is_approved = is_approved,
   toggle_approved = toggle_approved,
   is_tangent = is_tangent,
+  is_hidden = is_hidden,
   comment_from = comment_from,
 }
 

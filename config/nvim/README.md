@@ -223,10 +223,11 @@ python3 $review log --import                     # add a repository's older comm
 
 The panel (`lua/agent_review_panel.lua`) lists the comments of every
 repository with an open diffview tab in groups: waiting for you (the agent replied
-last), being answered, for `address-review` to answer, approved, and closed. Each
+last), being answered, for the next agent session to answer, found by an agent,
+approved, your questions, and closed. Each
 is in the order of the tabs and files. In it, `<CR>` jumps, `r` replies, `L`
 switches between approved and live, `x` toggles resolved, `a` shows
-closed comments, `+` / `-` enlarge or shrink the panel and `q` closes it. It moves along when
+closed comments, `A` hides what an agent found, `+` / `-` enlarge or shrink the panel and `q` closes it. It moves along when
 you go to another diff tab, by a jump or with `gt`, and the agent's replies
 appear within a second or two.
 
@@ -276,6 +277,28 @@ Every allowed name resolves to one address, where a helper in the guest listens.
 - Questions have a group of their own in the panel and a `?` sign. `address-review`
   never sees them. They are in the log.
 - They need the live agent (above). For the definition of a name, `gd` is faster.
+
+### Someone else's PR
+
+Ask the agent to fetch a PR or MR by number or URL (the `review-pr` skill, or
+`python3 ~/Dotfiles/agents/skills/review-pr/scripts/pr.py fetch 123`). It gets the PR
+and the open ones below it in its stack as local branches `review/<number>-<branch>`,
+and prints the `:DiffviewStack` command that opens them. Comments, tags, live threads,
+questions and reading lists work as on your own changes, except:
+
+- Approving a comment (`L`) means that it may be posted on the PR. Nobody changes the
+  code: `address-review` leaves these comments out. **Posting them is not built yet**;
+  they wait in the panel under "Approved: to post on someone else's PR".
+- The live agent ends its answers with the text to post, after "To post:", not with a
+  proposal for a change. If there is none in the thread, your comment itself is the
+  text.
+- The agent can review the PR too, when you ask it. What it finds is listed under
+  "Found by an agent", with `[agent found]` in the code. `L` approves a finding, `x`
+  closes it and `r` discusses it. `A` in the panel hides all those you have not
+  reacted to, here and in the code, so that you can read for yourself first.
+
+Fetch again to get newer commits, then re-run `:DiffviewStack`. `pr.py remove 123`
+deletes the branch. Avoid `--create-envs` here: it runs the PR's install scripts.
 
 ### Reading lists
 

@@ -63,7 +63,9 @@ ssh disconnects but not VM restarts).
   those from `address-review`. `agent_review_read.lua` shows the reading lists that
   `agents/skills/reading-list/scripts/reading_list.py` writes: change both
   together. That script imports `review.py` from the `address-review` skill next
-  to it
+  to it, and so does `agents/skills/review-pr/scripts/pr.py`, which fetches other
+  people's PRs. Comments on those have `pr`: `review.py list` must keep leaving them
+  out by default, or `address-review` would change code that is not the user's
 - `config/nvim/lua/diffview_stack.lua` — `:DiffviewStack`, one diffview tab
   per branch of a PR stack, each in its own detached review worktree under
   `~/.cache/nvim/diffview-stack/` (see `config/nvim/README.md`). Comments

@@ -468,7 +468,8 @@ local function open_view(lib, args)
   end
 end
 
-local function default_base(top)
+--- main or master, if the repository at `top` has it.
+function M.default_base(top)
   for _, b in ipairs({ "main", "master" }) do
     if git(top, { "rev-parse", "--verify", "--quiet", "refs/heads/" .. b }) then
       return b
@@ -529,7 +530,7 @@ function M.open(opts)
     vim.notify("DiffviewStack: not inside a git repository", vim.log.levels.ERROR)
     return
   end
-  local base = opts.base or default_base(repo.top)
+  local base = opts.base or M.default_base(repo.top)
   if not base then
     vim.notify("DiffviewStack: no main/master branch; pass the base explicitly", vim.log.levels.ERROR)
     return

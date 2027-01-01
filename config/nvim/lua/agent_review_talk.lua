@@ -209,10 +209,18 @@ local function describe_reply(r)
 end
 
 local function describe(c)
+  local on
+  if c.scope == "stack" then
+    on = "the whole stack of PRs, whose branches are, from the bottom: " .. table.concat(c.branches, ", ")
+  elseif c.scope then
+    on = "the whole PR of branch " .. c.branch
+  else
+    on = string.format("%s, lines %d-%d (%s side of the diff)", c.path, c.line_start, c.line_end, c.side or "new")
+  end
   local out = {
-    string.format("Comment %s, on %s, lines %d-%d (%s side of the diff)", c.id, c.path, c.line_start, c.line_end, c.side or "new"),
+    "Comment " .. c.id .. ", on " .. on,
     "worktree: " .. (c.repo or "?") .. (is_dir(c.repo) and "" or " (removed: read the code with git show <revision>:<path>)"),
-    "revision: " .. c.rev .. (c.head_sha and ", HEAD " .. c.head_sha or "") .. (c.branch and " (" .. c.branch .. ")" or ""),
+    "revision: " .. (c.rev or c.head_sha or "?") .. (c.head_sha and ", HEAD " .. c.head_sha or "") .. (c.branch and " (" .. c.branch .. ")" or ""),
   }
   if c.context then
     table.insert(out, "in: " .. c.context)
@@ -220,7 +228,9 @@ local function describe(c)
   if c.commits then
     table.insert(out, "commits: " .. table.concat(c.commits, ", "))
   end
-  table.insert(out, "code:")
+  if c.code then
+    table.insert(out, "code:")
+  end
   for _, line in ipairs(c.code or {}) do
     table.insert(out, "  | " .. line)
   end

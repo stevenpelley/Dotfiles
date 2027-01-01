@@ -42,6 +42,7 @@ local reading = require("agent_review_read")
 ---@field store string
 ---@field top string a worktree of its repository
 ---@field target? AgentReviewTarget
+---@field order? number where it is in the list: by tab and file, those not on code first
 ---@field stop? integer it is this stop of a reading list, not a comment
 ---@field list? AgentReviewList
 
@@ -227,13 +228,34 @@ local function render_thread()
   end
 end
 
+-- Comments on the stack come first, and those on a PR before the ones in its files.
+local function general_order(item, shown)
+  if item.c.scope == "stack" then
+    return 0
+  end
+  local view, first = diffs.view_of_pr(item.c, item.store), nil
+  for _, files in pairs(view and shown or {}) do
+    for _, f in ipairs(files) do
+      if f.view == view and f.order < (first or math.huge) then
+        first = f.order
+      end
+    end
+  end
+  return first and first - 0.5
+end
+
 -- The rows of the left window, as reading.rows: lines, highlights { row, first col,
 -- group, end col }, and the item of each line.
 local function comment_rows(items)
   local shown = diffs.shown_files()
   local groups = vim.tbl_map(function() return {} end, GROUPS)
   for _, item in ipairs(items) do
-    item.target = diffs.target_for(item.c, item.store, shown, false)
+    if item.c.scope then
+      item.order = general_order(item, shown)
+    else
+      item.target = diffs.target_for(item.c, item.store, shown, false)
+      item.order = item.target and item.target.order
+    end
     local g = group_of(item.c)
     if g < CLOSED or state.all then
       table.insert(groups[g], item)
@@ -243,13 +265,13 @@ local function comment_rows(items)
   local lines, marks, rows = {}, {}, {}
   for g, group in ipairs(groups) do
     table.sort(group, function(a, b)
-      local oa = a.target and a.target.order or math.huge
-      local ob = b.target and b.target.order or math.huge
+      local oa, ob = a.order or math.huge, b.order or math.huge
+      local pa, pb = a.c.path or "", b.c.path or ""
       if oa ~= ob then
         return oa < ob
-      elseif a.c.path ~= b.c.path then
-        return a.c.path < b.c.path
-      elseif a.c.line_start ~= b.c.line_start then
+      elseif pa ~= pb then
+        return pa < pb
+      elseif a.c.line_start ~= b.c.line_start and pa ~= "" then
         return a.c.line_start < b.c.line_start
       end
       return a.c.id < b.c.id
@@ -259,8 +281,8 @@ local function comment_rows(items)
       table.insert(marks, { #lines - 1, 0, "Title" })
       for _, item in ipairs(group) do
         local c = item.c
-        local prefix = string.format("  %s %s:%d", c.id, c.path, c.line_start or 1)
-        local note = item.target and "" or " (not in an open diff)"
+        local prefix = string.format("  %s %s", c.id, core().where(c))
+        local note = item.order and "" or " (not in an open diff)"
         table.insert(lines, prefix .. note .. "  " .. core().first_line(c.body))
         table.insert(marks, { #lines - 1, 0, g == CLOSED and "Comment" or "Directory", #prefix })
         if note ~= "" then
@@ -545,6 +567,15 @@ local function show()
   return list, input
 end
 
+--- The comment whose thread is shown, if the cursor is in the panel.
+---@return AgentReviewItem?
+function M.focused()
+  local buf, item = api.nvim_get_current_buf(), selected()
+  if (buf == state.list_buf or buf == state.thread_buf) and item and not item.stop then
+    return item
+  end
+end
+
 --- Show a comment's thread, leaving the focus where it is.
 ---@param item AgentReviewItem
 function M.show_comment(item)
@@ -795,6 +826,22 @@ local function report(item, how, row)
   end
 end
 
+-- A comment that is not on code: go to the tab of its PR.
+local function jump_to_pr(item)
+  if item.c.scope == "branch" then
+    local view = diffs.view_of_pr(item.c, item.store)
+    if view then
+      api.nvim_set_current_tabpage(view.tabpage)
+    else
+      vim.notify(string.format("review: %s is on %s, which has no open diff", item.c.id, core().where(item.c)),
+        vim.log.levels.WARN)
+    end
+  end
+  state.top = item.top
+  show()
+  M.render()
+end
+
 -- No open diff shows the comment: open the file itself.
 local function open_file(item)
   local c = item.c
@@ -835,6 +882,10 @@ function M.jump(item)
   else
     if item.c.status ~= "open" then
       state.all = true -- else the panel could not show it
+    end
+    if item.c.scope then
+      jump_to_pr(item)
+      return
     end
     target = diffs.target_for(item.c, item.store, diffs.shown_files(), true)
   end

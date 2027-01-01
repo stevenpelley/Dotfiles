@@ -151,14 +151,21 @@ A tag you can write in a comment or reply:
 |---|---|
 | `<leader>rc` (normal / visual) · `:ReviewComment` | comment on line / selection, written in the panel at the bottom: `<C-s>`, `:w` or `ZZ` saves, `q` leaves it |
 | `<leader>rt` (normal / visual) · `:ReviewTag [name]` | tag the line / selection from a menu, one key: `c` too complex, `i` too indirect, `x` needs explanation, `w` why this way?, `p` wrong place. Saved at once, then answered in the panel (see below) |
+| `<leader>ra` · `:ReviewAbout [branch\|stack\|id]` | comment on something else than the code at the cursor, from a menu: this PR, the whole stack, another PR, or a reply in any open thread |
 | `<leader>rs` · `:ReviewShow` | show the thread (incl. agent replies) |
 | `<leader>rr` · `:ReviewReply` | reply (reopens the comment), in a split under its thread in the panel |
-| `<leader>re` / `rx` / `rd` | edit / toggle resolved / delete |
+| `<leader>re` / `rx` / `rd` | edit / toggle resolved / delete, also for the comment shown when the cursor is in the panel |
 | `<leader>rl` / `rL` · `:ReviewList[!]` | comments panel: open / all comments, and the thread of the selected one |
 | `:ReviewGo <id>` | jump to a comment's code in its diff, and show its thread; the agent prints this command with each comment. Type `:`, then paste |
 | `<leader>ro` · `:ReviewRead` | reading lists: what to read, in the agent's order (see [below](#reading-lists)) |
 | `]s` / `[s` | jump to the next / previous stop of the reading list |
 | `<leader>fR` | discover: telescope list of all review keymaps (`<CR>` runs one); also `<leader>r` + pause for the which-key menu, `<leader>ft` → "Review" for the commands |
+
+A comment on a PR or the stack is listed before those on code, and otherwise works
+like any other. It is on the branches as they are called now, not on a commit. The
+menu offers the PRs that have an open diff tab, else the branches below `HEAD`.
+Feedback that you type in a message to the agent when you ask it to address your
+review is recorded in the same way.
 
 Commented lines get a `◆` sign (`◇` once resolved) and the first line of the
 comment as virtual text; `[agent replied]` marks open comments the agent

@@ -11,8 +11,8 @@ compatibility: Requires git and python3. Comments are created by the user's Neov
 
 # Address review comments
 
-The user reviews your commits in Neovim (diffview) and records line-anchored
-comments. Each comment knows the reviewed revision, file, line range, the
+The user reviews your commits in Neovim (diffview) and records comments, on lines
+of code or on a whole PR or stack. A comment on code knows the reviewed revision, file, line range, the
 exact code, the enclosing function/class, and the commit(s) responsible for
 those lines.
 
@@ -58,6 +58,8 @@ EOF
 python3 <skill-dir>/scripts/review.py reply   r1a2b3c --discuss -m "a question"  # not approved any more
 python3 <skill-dir>/scripts/review.py resolve r1a2b3c -m "what changed" --commit <fix-sha>
 python3 <skill-dir>/scripts/review.py wontfix r1a2b3c -m "why not"
+python3 <skill-dir>/scripts/review.py add --stack -m "what the user said"        # on the whole stack
+python3 <skill-dir>/scripts/review.py add --pr <branch> -m "what the user said"  # on one PR
 ```
 
 `<skill-dir>` is the directory containing this SKILL.md (e.g.
@@ -71,8 +73,24 @@ reviews, or for the workflow feedback they have left, search it with
 `review.py log [TEXT]` or `review.py log --feedback` (`--help` lists the
 filters). Never run `review.py prune` unless asked.
 
+## Feedback in a message
+
+The user may also give feedback in their message instead of in Neovim. Record it
+before you do anything else, so that it is in the store and the log like all other
+comments: one `add` for each point, in the user's own words. Use `--pr` if it is
+clearly about one PR, else `--stack`, run on the top branch or with
+`--stack <top-branch>`. Add `--live` if the user asks a question or wants to discuss
+it first. If it belongs to an existing thread, use `reply <id> --by user` instead.
+Then handle these comments like the others, and never record your own ideas this way.
+
 ## Reading a comment
 
+- A comment on `the whole PR <branch>` or `the whole stack (...)` has no code or
+  revision, only where that branch was (`when at`). Find the code it is about
+  yourself, and say in your reply what you took it to be. The fix for a PR goes on
+  its branch; for a stack, on the lowest branch that has the code concerned. Something
+  new that fits no PR goes on a new branch on top. The points below are for comments
+  on code.
 - `rev` is what the user was looking at: a commit SHA, `INDEX` or `WORKTREE`.
   Line numbers refer to that revision's version of `path`, not necessarily the
   current checkout. Locate the code by its `code` snippet and `context` —

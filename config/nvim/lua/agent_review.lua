@@ -42,6 +42,9 @@
 --   commits     new side: commits that last touched the lines (git blame;
 --               "UNCOMMITTED" for working-tree changes). old side: commits
 --               between rev and other_rev touching the file.
+--   scope       for a comment that is not on code: "branch", on the PR of `branch`,
+--               or "stack", on all PRs in `branches` (names, bottom first). These have
+--               no rev, path, lines or other fields about code; head_sha is the tip
 --   body        the comment text
 --   replies     [{ by = "user" | "agent", body, at, commit?, live? }]; live: from
 --               the conversation in agent_review_talk.lua, not address-review
@@ -579,8 +582,14 @@ local function current_loc()
   return loc, store
 end
 
--- Calls fn(comment, store) for the comment under the cursor (asks if several).
+-- Calls fn(comment, store, top) for the comment under the cursor (asks if several),
+-- or in the panel for the one that it shows.
 local function with_comment_at_cursor(fn)
+  local item = require("agent_review_panel").focused()
+  if item then
+    fn(item.c, item.store, item.top)
+    return
+  end
   local loc, store = current_loc()
   if not loc then
     return
@@ -599,7 +608,7 @@ local function with_comment_at_cursor(fn)
   if #hits == 0 then
     vim.notify("review: no comment on this line")
   elseif #hits == 1 then
-    fn(hits[1], store)
+    fn(hits[1], store, loc.top)
   else
     vim.ui.select(hits, {
       prompt = "Comment",
@@ -608,7 +617,7 @@ local function with_comment_at_cursor(fn)
       end,
     }, function(c)
       if c then
-        fn(c, store)
+        fn(c, store, loc.top)
       end
     end)
   end
@@ -618,6 +627,21 @@ end
 
 local function is_approved(c)
   return c.state == "approved"
+end
+
+-- What a comment is on, for people.
+local function where(c)
+  if c.scope then
+    return c.scope == "stack" and "the whole stack" or "PR " .. c.branch
+  end
+  return string.format("%s:%d", c.path, c.line_start or 1)
+end
+
+local function save_new(store, c, title)
+  change(store, "add", c.id, { comment = c })
+  vim.notify(string.format("review: %s saved (%s)", c.id, title))
+  M.refresh()
+  return c, store
 end
 
 -- Captures lines s..e of the current window now. Returns save(body, extra),
@@ -662,10 +686,7 @@ local function capture(s, e)
       commits = #commits > 0 and commits or nil, -- an empty Lua table would be {} in JSON
       body = body,
     }, extra or {})
-    change(store, "add", c.id, { comment = c })
-    vim.notify(string.format("review: %s saved (%s)", c.id, title))
-    M.refresh()
-    return c, store
+    return save_new(store, c, title)
   end, title
 end
 
@@ -687,6 +708,111 @@ function M.add(s, e)
       return c, store
     end)
   end
+end
+
+-- The PRs that a comment can be on: those with an open diff, in the order of the
+-- tabs, else the stack below HEAD. Also the repository. `top` is the PR's worktree.
+---@return { name: string, sha: string, top: string, here?: boolean }[] branches, string? top
+local function pr_branches()
+  local tab, lists = api.nvim_get_current_tabpage(), {}
+  for _, l in ipairs(require("agent_review_read").lists(require("agent_review_diff").views())) do
+    table.insert(lists, l)
+  end
+  local current = vim.iter(lists):find(function(l) return l.view.tabpage == tab end) or lists[1]
+  if current then
+    local out = {}
+    for _, l in ipairs(lists) do
+      if l.store == current.store then
+        table.insert(out, { name = l.name, sha = l.head, top = l.top, here = l.view.tabpage == tab })
+      end
+    end
+    return out, current.top
+  end
+  local loc = locate()
+  local top = loc and loc.top or toplevel_for(vim.fn.getcwd())
+  local stack = require("diffview_stack")
+  local base = top and stack.default_base(top)
+  local branches = base and stack.branches(top, base, "HEAD") or {}
+  for _, b in ipairs(branches) do
+    b.top = top
+  end
+  return branches, top
+end
+
+-- Write a comment on one PR (branches has one) or on the stack, in the panel.
+local function add_general(scope, branches)
+  local tip = branches[#branches]
+  local top = tip.top
+  local names = vim.tbl_map(function(b) return b.name end, branches)
+  local fields = {
+    scope = scope,
+    branch = tip.name,
+    branches = scope == "stack" and names or nil,
+    repo = top,
+    head_sha = full_sha(tip.sha, top),
+  }
+  local title = where(fields)
+  require("agent_review_panel").comment({ top = top, side = scope }, title, function(body, state)
+    local c, store = save_new(store_for(top),
+      vim.tbl_extend("error", fields, { id = new_id(), status = "open", state = state, created = now(), body = body }), title)
+    if talk.is_live(c) then
+      talk.send(c, store)
+    end
+    return c, store
+  end)
+end
+
+--- Comment on something else than the code at the cursor: a PR, the whole stack, or
+--- an open thread, to which it adds a reply. `what` is "stack", a branch or a
+--- comment's id; without it, asks.
+function M.about(what)
+  local branches, top = pr_branches()
+  local store = top and store_for(top)
+  if not store then
+    vim.notify("review: not in a git repository", vim.log.levels.WARN)
+    return
+  end
+  local choices = {}
+  for _, b in ipairs(branches) do
+    table.insert(choices, b.here and 1 or #choices + 1, {
+      name = b.name,
+      text = (b.here and "This PR: " or "PR: ") .. b.name,
+      run = function() add_general("branch", { b }) end,
+    })
+  end
+  if #branches > 0 then
+    table.insert(choices, math.min(2, #choices + 1), {
+      name = "stack",
+      text = string.format("The whole stack (%d PR%s)", #branches, #branches == 1 and "" or "s"),
+      run = function() add_general("stack", branches) end,
+    })
+  end
+  for _, c in ipairs(load(store)) do
+    if c.status == "open" then
+      table.insert(choices, {
+        name = c.id,
+        text = string.format("Thread %s, %s: %s", c.id, where(c), first_line(c.body)),
+        run = function() require("agent_review_panel").reply({ c = c, store = store, top = top }) end,
+      })
+    end
+  end
+  if what and what ~= "" then
+    local choice = vim.iter(choices):find(function(c) return c.name == what end)
+    if choice then
+      choice.run()
+    else
+      vim.notify("review: no PR or open comment " .. what, vim.log.levels.WARN)
+    end
+    return
+  elseif #choices == 0 then
+    vim.notify("review: no PR branches or open comments here", vim.log.levels.WARN)
+    return
+  end
+  vim.ui.select(choices, { prompt = "Comment on", format_item = function(c) return c.text end }, function(choice)
+    if choice then
+      choice.run()
+    end
+  end)
 end
 
 -- Menu of TAGS at the cursor; one key picks. Calls fn(tag) once it is closed.
@@ -764,8 +890,8 @@ function M.tag(s, e, name)
 end
 
 function M.edit()
-  with_comment_at_cursor(function(c, store)
-    require("agent_review_panel").edit({ c = c, store = store, top = locate().top }, function(body, state)
+  with_comment_at_cursor(function(c, store, top)
+    require("agent_review_panel").edit({ c = c, store = store, top = top }, function(body, state)
       local saved = change(store, "edit", c.id, { set = { body = body, stage = vim.NIL, state = state } })
       if saved and talk.is_live(saved) and (body ~= vim.trim(c.body or "") or is_approved(c)) then
         talk.send(saved, store)
@@ -830,8 +956,8 @@ end
 --- Reply to a comment (e.g. answering an agent's question), in the panel;
 --- reopens it.
 function M.reply()
-  with_comment_at_cursor(function(c, store)
-    require("agent_review_panel").reply({ c = c, store = store, top = locate().top })
+  with_comment_at_cursor(function(c, store, top)
+    require("agent_review_panel").reply({ c = c, store = store, top = top })
   end)
 end
 
@@ -850,9 +976,12 @@ end
 
 -- the whole comment thread as markdown
 local function thread_lines(c)
-  local lines = {
-    string.format("**%s** · %s · %s %s:%d-%d", c.id, c.status == "open" and (is_approved(c) and "approved" or "live") or c.status, short(c.rev), c.path, c.line_start, c.line_end),
-  }
+  local state = c.status == "open" and (is_approved(c) and "approved" or "live") or c.status
+  local on = c.scope and where(c) or string.format("%s %s:%d-%d", short(c.rev), c.path, c.line_start, c.line_end)
+  local lines = { string.format("**%s** · %s · %s", c.id, state, on) }
+  if c.branches then
+    table.insert(lines, "PRs: " .. table.concat(c.branches, ", "))
+  end
   if c.tag then
     table.insert(lines, "tag: " .. c.tag .. (c.stage == "tagged" and " (not discussed yet)" or ""))
   end
@@ -891,6 +1020,7 @@ M._core = {
   matches = matches,
   anchor = anchor,
   first_line = first_line,
+  where = where,
   thread_lines = thread_lines,
   add_reply = add_reply,
   add_agent_reply = add_agent_reply,
@@ -916,6 +1046,16 @@ function M.setup(opts)
     end,
     desc = "Tag lines, e.g. as too complex (menu without an argument)",
   })
+  cmd("ReviewAbout", function(o) M.about(o.args) end, {
+    nargs = "?",
+    complete = function(lead)
+      local names = vim.tbl_map(function(b) return b.name end, (pr_branches()))
+      vim.list_extend(names, { "stack" })
+      vim.list_extend(names, panel.complete(""))
+      return vim.tbl_filter(function(n) return vim.startswith(n, lead) end, names)
+    end,
+    desc = "Comment on a PR, the whole stack or a thread (menu without an argument)",
+  })
   cmd("ReviewEdit", M.edit, { desc = "Edit review comment under cursor" })
   cmd("ReviewReply", M.reply, { desc = "Reply to review comment under cursor (reopens it)" })
   cmd("ReviewToggle", M.toggle_resolved, { desc = "Toggle resolved on review comment under cursor" })
@@ -932,6 +1072,7 @@ function M.setup(opts)
   local map = vim.keymap.set
   map("n", "<leader>rc", "<Cmd>ReviewComment<CR>", { desc = "Review: comment on line" })
   map("x", "<leader>rc", ":ReviewComment<CR>", { desc = "Review: comment on selection" })
+  map("n", "<leader>ra", M.about, { desc = "Review: comment on a PR, the stack or a thread" })
   map("n", "<leader>re", M.edit, { desc = "Review: edit comment" })
   map("n", "<leader>rr", M.reply, { desc = "Review: reply (reopens)" })
   map("n", "<leader>rt", "<Cmd>ReviewTag<CR>", { desc = "Review: tag line" })

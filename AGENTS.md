@@ -50,9 +50,11 @@ ssh disconnects but not VM restarts).
   uses it (this used to be the `config/nvim-trial` experiment). See its
   README and the comments in `init.lua`
 - `config/nvim/lua/agent_review.lua` — review comments recorded in
-  diffview, stored in `<git-common-dir>/agent-review/comments.jsonl`; its
-  schema is shared with `agents/skills/address-review/scripts/review.py`
-  — change both together
+  diffview. Only `agents/skills/address-review/scripts/review.py` reads and
+  writes them, in `<git-common-dir>/agent-review/changes/`, one append-only
+  file per machine. Keep it so: tests with two machines on a shared folder
+  lost updates or failed with SQLite, with lock files and with files replaced
+  by a rename
 - `config/nvim/lua/diffview_stack.lua` — `:DiffviewStack`, one diffview tab
   per branch of a PR stack, each in its own detached review worktree under
   `~/.cache/nvim/diffview-stack/` (see `config/nvim/README.md`). Comments
@@ -114,7 +116,10 @@ ssh disconnects but not VM restarts).
   - nvim: `nvim --headless +qa` (config loads)
   - agent_review: script a temp repo + `DiffviewOpen` headless; wait for
     `view.cur_layout:is_files_loaded()` and invoke the float's `<C-S>`
-    buffer-map callback to submit (diffview loads asynchronously)
+    buffer-map callback to submit (diffview loads asynchronously). For jumps,
+    also restack and re-run `DiffviewStack`, then `:ReviewGo <id>`. Also
+    run several `review.py reply` at once. diffview sets a file's `symbol` only
+    when it is first opened: test jumps to files not opened yet
   - skill/instruction links: run `link_agent_skills` and
     `link_agent_instructions` with `HOME` pointed at a temp dir
   - mcpcli: `uv run --no-project python -m py_compile` on `mcpcli.py`, and

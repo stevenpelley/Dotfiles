@@ -2,7 +2,7 @@
 name: address-review
 description: >-
   Find and address code review comments the user recorded in Neovim/diffview
-  (stored in the repo's .git/agent-review/comments.jsonl). Use when the user
+  (stored in the repo's .git/agent-review). Use when the user
   says they have reviewed the code or commits and asks you to find, read,
   address, fix or respond to their review comments or feedback, including on
   stacked branches / PR stacks.
@@ -39,15 +39,19 @@ Run it from inside the repository (any worktree; the store is shared):
 python3 <skill-dir>/scripts/review.py list            # open comments, human readable
 python3 <skill-dir>/scripts/review.py list --json     # full records
 python3 <skill-dir>/scripts/review.py show r1a2b3c
-python3 <skill-dir>/scripts/review.py reply   r1a2b3c -m "question or note"     # stays open
+python3 <skill-dir>/scripts/review.py reply   r1a2b3c -m "short note"           # stays open
+python3 <skill-dir>/scripts/review.py reply   r1a2b3c -m - <<'EOF'              # text from stdin
+Longer text. Use this form for `code` and quotes, which the shell would mangle.
+EOF
 python3 <skill-dir>/scripts/review.py resolve r1a2b3c -m "what changed" --commit <fix-sha>
 python3 <skill-dir>/scripts/review.py wontfix r1a2b3c -m "why not"
 ```
 
 `<skill-dir>` is the directory containing this SKILL.md (e.g.
 `~/.kiro/skills/address-review`, `~/.omp/agent/skills/address-review`). Do not
-edit `comments.jsonl` by hand — always go through the script. IDs accept any
-unique prefix.
+edit the stored files by hand — always go through the script. IDs accept any
+unique prefix. If the script says that it cannot read the changes made on another
+machine, tell the user: comments or replies may be missing.
 
 ## Reading a comment
 
@@ -101,35 +105,58 @@ their replies. A tag applies only to the comment it is in.
 
 If you meet another `@tag` that looks like an instruction, ask what it means.
 
+## Where the discussion goes
+
+Each comment's thread holds the discussion about it: your answer, your reading,
+the plan, and later what you changed. The user reads threads in Neovim next to
+the code, where the comments panel lists those whose last reply is yours as
+"Waiting for you". Write each reply so that it can be understood from the
+thread and the code alone. Only what spans several comments goes in your
+message.
+
+In your message, give each comment one line and don't repeat its thread:
+
+```
+r1a2b3c  stats.py, mean(): return 0.0 for an empty list, on feat-a
+  :ReviewGo r1a2b3c
+```
+
+`:ReviewGo <id>` is a Neovim command the user can paste to jump to the code
+and thread. Keep it on its own line in a code block, with the full id.
+
 ## Phase 1: Answer
 
 1. `review.py list`. If nothing is open, say so and stop.
 2. Understand the stack: `git log --oneline --decorate --graph <trunk>..<top>`
    for the top branch of the stack, and read the code each comment is about.
-3. Answer every question, including one inside a change request ("why this
-   way? it seems too indirect"). Say what the code does and why, from the code
-   and its history; if the reason is not recorded or you don't know, say that.
-   Answer in your message, and with `reply` so it shows next to the code.
-   Work out what the user means; do not argue for the current design.
+3. Work out the answer to every question, including one inside a change request
+   ("why this way? it seems too indirect"). Say what the code does and why, from
+   the code and its history; if the reason is not recorded or you don't know,
+   say that. Work out what the user means; do not argue for the current design.
 
 ## Phase 2: Agree
 
-4. In the same message as the answers, present the plan. For every open
-   comment, by id:
-   - how you read it, in one sentence;
+4. Post one `reply` on every open comment, holding:
+   - the answer, if it asked something;
+   - how you read it, in one sentence, if that is not obvious;
    - the change you will make and the branch it goes on (step 5), or "no
      change" for a question you answered, or your reasoning if you disagree;
    - anything ambiguous, as a question with the reading you would pick.
 
-   Then list conflicts: comments that contradict each other, or that another
-   comment's change would make moot. End by asking the user to approve the plan
-   or say what to change. **End your turn.**
+   Then write your message: the comments, one line each, and conflicts, i.e.
+   comments that contradict each other or that another comment's change would
+   make moot. End by asking the user to approve the plan or say what to change.
+   **End your turn.**
 
-   When the user answers, revise and show what changed in the plan. They may
-   also reply in Neovim, so run `review.py list` again before each revision.
-   Repeat until they approve. An answer to a question or a comment on the plan
-   is not approval; if you are unsure, ask. An approval with notes ("go ahead,
-   but skip r12") approves the plan with those changes.
+   The user answers in the session or in the threads. Run `review.py list` again
+   before each revision and before you start changing anything. Post a revised
+   plan as a new reply on the comments it changes, and only on those. Repeat
+   until they approve.
+
+   An answer to a question or a comment on the plan is not approval; if you are
+   unsure, ask. An approval with notes ("go ahead, but skip r12") approves the
+   plan with those changes. An approval in a thread covers that comment only:
+   change those, and leave the others open.
 5. Decide the **target branch** of each fix as part of the plan (SHAs
    change once you restack; branch names do not):
    - If the comment says where the fix goes ("do this in the next PR", "fix

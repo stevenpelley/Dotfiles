@@ -126,8 +126,8 @@ function/class (treesitter) and the commits that introduced those lines (git
 blame), so a whole PR stack can be reviewed in one diff. Then tell the agent
 "I've reviewed, address the comments" — the `address-review` skill
 (`~/Dotfiles/agents/skills`) reads them, answers your questions and presents a
-plan. Discuss it, in the session or with `<leader>rr`. Only once you approve
-does it add a fix commit to the PR branch each comment belongs to (unless the
+plan, in the thread of each comment. Discuss it there or in the session. Only
+once you approve does it add a fix commit to the PR branch each comment belongs to (unless the
 comment says otherwise), restack the branches above it, and reply to each
 comment.
 
@@ -144,14 +144,31 @@ Tags you can write in a comment or reply:
 | `<leader>rs` · `:ReviewShow` | show the thread (incl. agent replies) |
 | `<leader>rr` · `:ReviewReply` | reply (reopens the comment) |
 | `<leader>re` / `rt` / `rd` | edit / toggle resolved / delete |
-| `<leader>rl` / `rL` · `:ReviewList[!]` | quickfix list of open / all comments |
+| `<leader>rl` / `rL` · `:ReviewList[!]` | comments panel: open / all comments, and the thread of the selected one |
+| `:ReviewGo <id>` | jump to a comment's code in its diff, and show its thread; the agent prints this command with each comment. Type `:`, then paste |
 | `<leader>fR` | discover: telescope list of all review keymaps (`<CR>` runs one); also `<leader>r` + pause for the which-key menu, `<leader>ft` → "Review" for the commands |
 
 Commented lines get a `◆` sign (`◇` once resolved) and the first line of the
 comment as virtual text; `[agent replied]` marks open comments the agent
-answered with a question. Comments live in `<git-common-dir>/agent-review/comments.jsonl`
-— never committed, shared by all worktrees. Line numbers belong to the
-reviewed revision, so signs appear when that same revision is shown again.
+answered with a question. Comments live in `<git-common-dir>/agent-review/`
+— never committed, shared by all worktrees — and are read and written only by
+the skill's `review.py`, so this needs `python3`. Several machines can use one
+clone at once, such as two sandboxes and their host: each adds to its own file. Signs appear when the reviewed
+revision is shown again.
+
+The panel (`lua/agent_review_panel.lua`) lists the comments of every
+repository with an open diffview tab: first those waiting for you (the agent
+replied last), then those waiting for the agent, each in the order of the tabs
+and files. In it, `<CR>` jumps, `r` replies, `x` toggles resolved, `a` shows
+closed comments and `q` closes it. It moves along when
+you go to another diff tab, by a jump or with `gt`, and the agent's replies
+appear within a second or two.
+
+A jump prefers a tab that shows the reviewed revision, then another revision of
+the same file, then the file itself. It finds the code by its text, because
+line numbers change when the agent edits and restacks, and warns when that
+exact code is gone or is in several places. After a restack, re-run
+`:DiffviewStack` before going through the threads.
 
 Workflows worth knowing: run the agent (omp/kiro) in a tmux/zellij pane beside
 nvim, then review its changes with `:DiffviewOpen` (or `<leader>gg` in

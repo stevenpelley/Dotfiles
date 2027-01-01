@@ -125,11 +125,12 @@ local GROUPS = {
   "Found by an agent: approve or close them",
   "Approved: for address-review to change",
   "Approved: to post on someone else's PR",
+  "Posted on someone else's PR: submit the review there",
   "Your questions on the side",
   "Closed",
 }
 local FINDINGS = 4
-local TANGENTS = 7
+local TANGENTS = 8
 local CLOSED = #GROUPS
 
 local function group_of(c)
@@ -138,7 +139,7 @@ local function group_of(c)
   elseif core().is_tangent(c) then
     return TANGENTS
   elseif core().is_approved(c) then
-    return c.pr and 6 or 5
+    return require("agent_review").is_posted(c) and 7 or c.pr and 6 or 5
   elseif require("agent_review_talk").status(c.id) then
     return 2
   elseif require("agent_review").is_finding(c) then
@@ -217,6 +218,8 @@ local function thread_bar(c)
   elseif core().is_tangent(c) then
     return " Thread   QUESTION%<" .. (#places.latest(c) > 0 and " · 1-9: go to place" or "")
       .. " · r: ask on · c: make it a comment · x: done"
+  elseif core().is_approved(c) and require("agent_review").is_posted(c) then
+    return " Thread   POSTED, submit the review on the PR · r: reply · L: discuss it live instead"
   elseif c.pr and core().is_approved(c) then
     return " Thread   APPROVED, to be posted on the PR · r: reply · L: discuss it live instead"
   elseif require("agent_review").is_finding(c) then

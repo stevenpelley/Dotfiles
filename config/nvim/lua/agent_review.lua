@@ -58,6 +58,7 @@
 --   pr          {number, url, title, author, branch} of the PR, if it is someone else's:
 --               approving the comment then means that it may be posted there, and
 --               address-review leaves it alone. See prs_of
+--   posted      what the review-pr skill posted there, if anything; see its post.py
 --   tag         what was chosen in the tag menu, e.g. "complex" (see TAGS)
 --   stage       "tagged": only the tag was chosen, and `body` is its label. Gone
 --               once the user edits the comment or replies in their own words
@@ -616,6 +617,12 @@ end
 function M.is_finding(c)
   return c.author == "agent" and c.status == "open" and c.state ~= "approved"
     and not vim.iter(c.replies or {}):any(function(r) return r.by == "user" end)
+end
+
+--- Posted on the PR, and nothing was said or edited since (review.py has the same).
+function M.is_posted(c)
+  local p = c.posted
+  return p ~= nil and p.body == c.body and p.replies == #(c.replies or {})
 end
 
 --- Findings are not shown while this is set.

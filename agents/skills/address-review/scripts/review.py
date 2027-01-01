@@ -47,7 +47,7 @@ is one change:
     by        "user" | "agent"
     id        the comment
     event     "add" | "edit" | "reply" | "approve" | "discuss" | "resolve" |
-              "wontfix" | "reopen" | "delete" | "prune" | "import"
+              "wontfix" | "reopen" | "delete" | "prune" | "import" | "post"
     comment   for add and import: the whole comment
     set       fields to change, e.g. {"status": "resolved"}; null removes one
     reply     to add to the thread
@@ -65,7 +65,8 @@ reads too:
     heads       the commits it has been at when fetched, the newest last
 
 A comment on such a PR has `pr` {number, url, title, author, branch}. Approving it
-means that it may be posted there; nobody changes the code for it.
+means that it may be posted there; nobody changes the code for it. Once it is, it has
+`posted`, which the skill's post.py describes.
 
 Every change is also appended to a permanent log, which outlives the clone and
 `prune`: ${XDG_STATE_HOME:-~/.local/state}/agent-review/<month>.<host>-<boot id>.jsonl.
@@ -312,6 +313,12 @@ def pr_field(record: dict) -> dict:
 
 def is_on_pr(c: dict, pr: str) -> bool:
     return bool(c.get("pr")) and pr.lstrip("#!") in ("", str(c["pr"].get("number")), c["pr"].get("branch"))
+
+
+def is_posted(c: dict) -> bool:
+    """Posted on the PR, and nothing was said or edited since. Neovim has the same."""
+    p = c.get("posted")
+    return bool(p) and p["body"] == c.get("body") and p["replies"] == len(c.get("replies") or [])
 
 
 def write_log(store: str, event: str, by: str, comment: dict) -> None:
@@ -570,12 +577,14 @@ def render_thread(c: dict) -> list[str]:
 
 
 def status(c: dict) -> str:
-    """open comments: "approved" to be changed or posted, or "live", still being discussed."""
+    """open comments: "approved" to be changed or posted, or posted, or "live", still being discussed."""
     if c.get("status") != "open":
         return c.get("status", "?")
     if c.get("state") != "approved":
         return "live: not approved"
-    return "approved for posting" if c.get("pr") else "approved"
+    if c.get("pr"):
+        return "approved and posted" if is_posted(c) else "approved for posting"
+    return "approved"
 
 
 def render(c: dict, repo: str | None) -> str:

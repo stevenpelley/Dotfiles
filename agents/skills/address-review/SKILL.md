@@ -53,6 +53,11 @@ edit the stored files by hand — always go through the script. IDs accept any
 unique prefix. If the script says that it cannot read the changes made on another
 machine, tell the user: comments or replies may be missing.
 
+Every change is also kept in a permanent log. When the user asks about past
+reviews, or for the workflow feedback they have left, search it with
+`review.py log [TEXT]` or `review.py log --feedback` (`--help` lists the
+filters). Never run `review.py prune` unless asked.
+
 ## Reading a comment
 
 - `rev` is what the user was looking at: a commit SHA, `INDEX` or `WORKTREE`.
@@ -100,8 +105,15 @@ their replies. A tag applies only to the comment it is in.
   review workflow itself, collected later to improve it. It is not a request
   about the code: don't act on it or plan a change for it. Handle any text
   before the tag as usual. If the comment is nothing else, `resolve` it with
-  "noted", without waiting for approval. Never run `review.py prune` unless
-  asked: it deletes closed comments, and this feedback with them.
+  "noted", without waiting for approval.
+
+The listing may also show `tag: complex (only tagged ...)`, or `indirect`,
+`explain`, `why` or `place`. The user picked that label from a menu while reading
+and has not said more, so it marks what bothered them, not a change they asked
+for. In phase 2, say what you think they mean about this code in particular
+("`OrderService` only forwards calls") and what you would do about it; for `why`,
+answer the question. If two readings are plausible, give both and say which you
+would pick.
 
 If you meet another `@tag` that looks like an instruction, ask what it means.
 

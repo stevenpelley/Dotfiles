@@ -12,10 +12,14 @@ agent_review.lua describes the fields of a comment.
     review.py wontfix ID -m TEXT
     review.py reopen ID [-m TEXT]
     review.py prune                      drop resolved/wontfix comments
+    review.py log [TEXT] [--project P] [--tag T] [--since YYYY-MM-DD] [--json]
+                                         search all past comments, of every repository
+    review.py log --feedback [...]       only the text after @workflow-feedback
+    review.py log --import               add this repository's comments to the log
 
 TEXT may be - to read it from standard input, which avoids shell quoting.
 IDs may be abbreviated to any unique prefix. Run inside the repository (or
-pass --repo DIR).
+pass --repo DIR); searching the log works anywhere.
 
 For Neovim, with --store PATH instead of --repo:
 
@@ -40,11 +44,21 @@ is one change:
 
 A comment is its add with all later changes applied. Changes made on two
 machines at once are therefore both kept.
+
+Every change is also appended to a permanent log, which outlives the clone and
+`prune`: ${XDG_STATE_HOME:-~/.local/state}/agent-review/<month>.<host>-<boot id>.jsonl.
+Several sandboxes may mount it, so again each machine has its own files. A line:
+
+    v, at, event, by    as above
+    project   the origin remote as host/path, else the clone's directory name
+    comment   the whole comment after the change (before it, for a delete), so the
+              last line of a comment has its code, thread and outcome
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import glob
 import json
@@ -59,6 +73,7 @@ STORE_DIR = "agent-review"
 CHANGES_DIR = "changes"
 OLD_FILE = "comments.jsonl"  # the store until 2026-12, imported when found
 STATUSES = ("open", "resolved", "wontfix")
+FEEDBACK_TAG = "@workflow-feedback"
 # How long to retry a file that another machine has just created: it can be
 # listed but impossible to open for a second or more.
 open_retry_s = 3.0
@@ -214,6 +229,13 @@ def load_or_warn(store: str) -> list[dict]:
     return items
 
 
+def save_change(store: str, event: str, by: str, comment: dict, what: dict) -> None:
+    """Save and log a change, and make it in comment."""
+    append(store, event, by, comment["id"], **what)
+    apply(comment, what)
+    write_log(store, event, by, comment)
+
+
 def change_from_nvim(store: str, change: dict) -> dict | None:
     """Make a change; returns the comment after it (before it, for a delete), or None
     if the comment is gone. A new comment comes whole, in `comment`."""
@@ -223,10 +245,112 @@ def change_from_nvim(store: str, change: dict) -> dict | None:
         comment = next((c for c in load(store)[0] if c["id"] == ident), None)
         if not comment:
             return None
-    what = {k: change.get(k) for k in ("comment", "set", "reply")}
-    append(store, event, by, ident, **what)
-    apply(comment, what)
+    save_change(store, event, by, comment, {k: change.get(k) for k in ("comment", "set", "reply")})
     return comment
+
+
+def log_dir() -> str:
+    state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(state, "agent-review")
+
+
+def project_name(store: str) -> str:
+    """The origin remote as host/path without any credentials, else the clone's name."""
+    common = os.path.dirname(os.path.dirname(store))
+    url = git("config", "--get", "remote.origin.url", cwd=common) or ""
+    m = re.match(r"\w[\w+.-]*://([^/]+)/(.+)$", url) or re.match(r"([^/:]+):(.+)$", url)
+    if m:
+        return m[1].rpartition("@")[2] + "/" + m[2].rstrip("/").removesuffix(".git")
+    return os.path.basename(common.removesuffix("/.git"))
+
+
+def write_log(store: str, event: str, by: str, comment: dict) -> None:
+    append_log(store, event, by, {"comment": comment})
+
+
+def append_log(store: str, event: str, by: str, entry: dict) -> None:
+    """What it describes is already saved, so a failure is only a warning."""
+    at = datetime.datetime.now(datetime.timezone.utc)
+    head = {"v": 1, "at": format_time(at), "event": event, "by": by, "project": project_name(store)}
+    try:
+        append_line(os.path.join(log_dir(), f"{at:%Y-%m}.{writer_id()}.jsonl"), {**head, **entry})
+    except OSError as e:
+        print(f"review.py: saved, but not written to the log: {e}", file=sys.stderr)
+
+
+def log_events(kind: str, *fields: str) -> list[dict]:
+    """The events with an object `kind` that has these fields, oldest first.
+
+    Skips lines that lack them, e.g. cut off by a crash: one bad line must not
+    hide the rest of the log.
+    """
+    events = []
+    for path in glob.glob(os.path.join(log_dir(), "*.jsonl")):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                with contextlib.suppress(ValueError):
+                    e = json.loads(line)
+                    value = e.get(kind) if isinstance(e, dict) else None
+                    if (
+                        isinstance(value, dict)
+                        and all(field in value for field in fields)
+                        and all(isinstance(e.get(k), str) for k in ("at", "event", "project"))
+                    ):
+                        events.append(e)
+    events.sort(key=lambda e: e["at"])  # stable: a file's own order decides ties
+    return events
+
+
+def read_log() -> list[dict]:
+    """The logged comments, oldest first: the last state of each, plus
+    `project` and `history` [{at, event, by}]."""
+    comments: dict[tuple[str, str], dict] = {}
+    for e in log_events("comment", "id"):
+        at, key = e["at"], (e["project"], e["comment"]["id"])
+        history = comments[key]["history"] if key in comments else []
+        history.append({"at": at, "event": e["event"], "by": e.get("by", "?")})
+        comments[key] = {**e["comment"], "project": e["project"], "history": history}
+    return list(comments.values())
+
+
+def texts(c: dict) -> list[str]:
+    return [c.get("body") or "", *((r.get("body") or "") for r in c.get("replies") or [])]
+
+
+def feedback(c: dict) -> list[str]:
+    """What the user wrote after @workflow-feedback, in the comment and their replies."""
+    own = [c.get("body") or ""]
+    own += [r.get("body") or "" for r in c.get("replies") or [] if r.get("by") == "user"]
+    return [t.split(FEEDBACK_TAG, 1)[1].strip(" :\n") for t in own if FEEDBACK_TAG in t]
+
+
+def search_log(args: argparse.Namespace) -> list[dict]:
+    def wanted(c: dict) -> bool:
+        haystack = "\n".join([*texts(c), c.get("path", ""), c.get("context") or "", *(c.get("code") or [])])
+        return (
+            (not args.text or args.text.lower() in haystack.lower())
+            and (not args.project or args.project.lower() in c["project"].lower())
+            and (not args.tag or c.get("tag") == args.tag)
+            and (not args.since or c["history"][-1]["at"] >= args.since)
+            and (not args.feedback or bool(feedback(c)))
+        )
+
+    return [c for c in read_log() if wanted(c)]
+
+
+def render_logged(c: dict) -> str:
+    """A comment from the log, using nothing but the log: its clone may be gone."""
+    where = f"{c['project']} {c.get('path')}:{c.get('line_start')}-{c.get('line_end')}"
+    deleted = c["history"][-1]["event"] == "delete"
+    out = [f"## {c['id']} [{'deleted' if deleted else c.get('status', '?')}] {where}"]
+    out[0] += f"  ({c['context']})" if c.get("context") else ""
+    branch = c.get("branch") or (c.get("head") if not is_sha(c.get("head")) else None)
+    checkout = f", HEAD {short(c.get('head_sha'))}" + (f" ({branch})" if branch else "")
+    out.append(f"viewed: {short(c.get('rev'))} ({c.get('side', 'new')} side){checkout}")
+    if c.get("commits"):
+        out.append("commits: " + ", ".join(short(s) for s in c["commits"]))
+    out.append("history: " + ", ".join(f"{h['at'][:16]} {h['event']} ({h['by']})" for h in c["history"]))
+    return "\n".join(out + render_thread(c))
 
 
 def find(items: list[dict], ident: str) -> dict:
@@ -303,6 +427,23 @@ def short(rev: str | None) -> str:
     return rev[:8] if is_sha(rev) else (rev or "?")
 
 
+def render_thread(c: dict) -> list[str]:
+    out = []
+    if c.get("tag"):
+        tagged = " (only tagged: the user has not said more than this yet)" if c.get("stage") == "tagged" else ""
+        out.append(f"tag: {c['tag']}{tagged}")
+    if c.get("code"):
+        out.append("code:")
+        out.extend(f"  | {line}" for line in c["code"])
+    out.append("comment:")
+    out.extend(f"  {line}" for line in (c.get("body") or "").splitlines())
+    for r in c.get("replies") or []:
+        fixed = f", fix {short(r['commit'])}" if r.get("commit") else ""
+        out.append(f"reply from {r.get('by', '?')} ({r.get('at', '')}{fixed}):")
+        out.extend(f"  {line}" for line in (r.get("body") or "").splitlines())
+    return out
+
+
 def render(c: dict, repo: str | None) -> str:
     out = [
         f"## {c['id']} [{c.get('status', '?')}] {c.get('path')}:{c.get('line_start')}-{c.get('line_end')}"
@@ -333,16 +474,7 @@ def render(c: dict, repo: str | None) -> str:
     if commits:
         out.append(f"{label}:")
         out.extend(f"  - {describe_commit(s, repo)}" for s in commits)
-    if c.get("code"):
-        out.append("code:")
-        out.extend(f"  | {line}" for line in c["code"])
-    out.append("comment:")
-    out.extend(f"  {line}" for line in (c.get("body") or "").splitlines())
-    for r in c.get("replies") or []:
-        fixed = f", fix {short(r['commit'])}" if r.get("commit") else ""
-        out.append(f"reply from {r.get('by', '?')} ({r.get('at', '')}{fixed}):")
-        out.extend(f"  {line}" for line in (r.get("body") or "").splitlines())
-    return "\n".join(out)
+    return "\n".join(out + render_thread(c))
 
 
 def main() -> None:
@@ -366,9 +498,32 @@ def main() -> None:
         if name in ("reply", "resolve"):
             sp.add_argument("--commit", help="commit containing the fix")
     sub.add_parser("prune")
+    lg = sub.add_parser("log")
+    lg.add_argument("text", nargs="?", help="part of the comment, thread, code, context or path; any case")
+    lg.add_argument("--project", help="part of the project's name, e.g. owner/repo")
+    lg.add_argument("--tag", help="chosen in the tag menu, e.g. complex")
+    lg.add_argument("--since", metavar="YYYY-MM-DD", help="changed on or after this date (UTC)")
+    lg.add_argument("--feedback", action="store_true", help=f"only the text after {FEEDBACK_TAG}")
+    lg.add_argument("--json", action="store_true")
+    lg.add_argument("--import", dest="import_", action="store_true", help="add this repository's comments to the log")
     sub.add_parser("dump")
     sub.add_parser("change")
     args = p.parse_args()
+
+    if args.cmd == "log" and not args.import_:
+        sel = search_log(args)
+        if args.json:
+            print(json.dumps(sel, indent=2, ensure_ascii=False))
+        elif not sel:
+            print(f"nothing found in {log_dir()}")
+        elif args.feedback:
+            for c in sel:
+                for text in feedback(c):
+                    print(f"{c['history'][0]['at'][:10]} {c['project']} {c['id']} {c.get('path')}:{c.get('line_start')}")
+                    print("\n".join(f"  {line}" for line in text.splitlines()))
+        else:
+            print("\n\n".join(render_logged(c) for c in sel))
+        return
 
     path = args.store or store_path(args.repo)
 
@@ -393,11 +548,16 @@ def main() -> None:
             print("\n\n".join(render(c, args.repo) for c in sel))
     elif args.cmd == "show":
         print(render(find(load_or_warn(path), args.id), args.repo))
+    elif args.cmd == "log":
+        items = load_or_warn(path)
+        for c in items:
+            write_log(path, "import", "user", c)
+        print(f"added {len(items)} comment(s) to {log_dir()}")
     elif args.cmd == "prune":
         items = load_or_warn(path)
         closed = [c for c in items if c.get("status") != "open"]
         for c in closed:
-            append(path, "prune", "agent", c["id"])
+            save_change(path, "prune", "agent", c, {})
         print(f"pruned {len(closed)} closed comment(s); {len(items) - len(closed)} open remain")
     else:
         message = sys.stdin.read().strip() if args.message == "-" else args.message
@@ -412,8 +572,7 @@ def main() -> None:
             reply["commit"] = commit
         status = {"resolve": "resolved", "wontfix": "wontfix", "reopen": "open"}.get(args.cmd)
         what = {"set": {"status": status} if status else None, "reply": reply}
-        append(path, args.cmd, args.by, c["id"], **what)
-        apply(c, what)
+        save_change(path, args.cmd, args.by, c, what)
         print(f"{c['id']}: {c['status']}")
 
 

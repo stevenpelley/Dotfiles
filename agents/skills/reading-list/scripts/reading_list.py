@@ -13,7 +13,8 @@ they leave out, so the reviewer always sees everything that changed.
     reading_list.py visit STORE LIST STOP           for Neovim: the user went to a stop
 
 BRANCH defaults to the current branch. The base defaults to the branch below it
-in the stack, else the trunk: the diff that :DiffviewStack and the PR show.
+in the stack, else the trunk: the diff that :DiffviewStack and the PR show. For
+someone else's PR (see review.py), it is the base of that PR.
 
 Input of save (lines are of the new file; with "side": "old", of the old file):
 
@@ -302,7 +303,8 @@ def resolve(args: argparse.Namespace) -> tuple[str, str, str, str]:
     head = review.git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=args.repo)
     if not head:
         sys.exit(f"reading_list.py: no local branch {branch}")
-    below = args.base
+    record = review.read_pr(review.store_path(args.repo), branch)
+    below = args.base or (record["base"] if record else None)
     if not below:
         below = trunk(args.repo)
         tips: dict[str, str] = {}

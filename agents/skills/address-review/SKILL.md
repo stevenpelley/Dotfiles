@@ -42,6 +42,9 @@ alone if
 `--discuss` makes the comment live, and it shows up as waiting for the user. Use
 it as well to answer an approved comment that only asks a question.
 
+Comments on someone else's PR are not for this skill: `list` leaves them out and says
+so. Their code must not be changed; use the `review-pr` skill.
+
 ## Tool
 
 `scripts/review.py` (next to this file) reads and updates the comment store.

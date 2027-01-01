@@ -121,12 +121,15 @@ end
 local GROUPS = {
   "Waiting for you",
   "The agent is answering",
-  "For address-review to answer",
+  "For the next agent session to answer",
+  "Found by an agent: approve or close them",
   "Approved: for address-review to change",
+  "Approved: to post on someone else's PR",
   "Your questions on the side",
   "Closed",
 }
-local TANGENTS = 5
+local FINDINGS = 4
+local TANGENTS = 7
 local CLOSED = #GROUPS
 
 local function group_of(c)
@@ -135,9 +138,11 @@ local function group_of(c)
   elseif core().is_tangent(c) then
     return TANGENTS
   elseif core().is_approved(c) then
-    return 4
+    return c.pr and 6 or 5
   elseif require("agent_review_talk").status(c.id) then
     return 2
+  elseif require("agent_review").is_finding(c) then
+    return FINDINGS
   end
   local last = c.replies and c.replies[#c.replies]
   return last and last.by == "agent" and 1 or 3
@@ -212,6 +217,10 @@ local function thread_bar(c)
   elseif core().is_tangent(c) then
     return " Thread   QUESTION%<" .. (#places.latest(c) > 0 and " · 1-9: go to place" or "")
       .. " · r: ask on · c: make it a comment · x: done"
+  elseif c.pr and core().is_approved(c) then
+    return " Thread   APPROVED, to be posted on the PR · r: reply · L: discuss it live instead"
+  elseif require("agent_review").is_finding(c) then
+    return " Thread   FOUND BY AN AGENT · L: approve · x: close · r: discuss it"
   elseif core().is_approved(c) then
     return " Thread   APPROVED, to be changed · r: reply · L: discuss it live instead"
   end
@@ -271,7 +280,7 @@ end
 -- group, end col }, and the item of each line.
 local function comment_rows(items)
   local shown = diffs.shown_files()
-  local groups = vim.tbl_map(function() return {} end, GROUPS)
+  local groups, hidden = vim.tbl_map(function() return {} end, GROUPS), 0
   for _, item in ipairs(items) do
     if item.c.scope then
       item.order = general_order(item, shown)
@@ -280,7 +289,9 @@ local function comment_rows(items)
       item.order = item.target and item.target.order
     end
     local g = group_of(item.c)
-    if g < CLOSED or state.all then
+    if core().is_hidden(item.c) then
+      hidden = hidden + 1
+    elseif g < CLOSED or state.all then
       table.insert(groups[g], item)
     end
   end
@@ -321,6 +332,10 @@ local function comment_rows(items)
   if #lines == 0 then
     lines = { state.all and "No review comments" or "No open review comments (a: show closed)" }
   end
+  if hidden > 0 then
+    table.insert(lines, string.format("%d found by an agent, hidden (A: show)", hidden))
+    table.insert(marks, { #lines - 1, 0, "Comment" })
+  end
   return lines, marks, rows
 end
 
@@ -337,7 +352,7 @@ end
 -- The winbar of the left window.
 local function title(items)
   if state.mode == "comments" then
-    return " Comments%<   <CR> jump · r reply · L live/approve · x resolve · a all · +/- size · q close"
+    return " Comments%<   <CR> jump · r reply · L live/approve · x resolve · a all · A agent's · +/- size · q close"
   end
   local waiting = #vim.tbl_filter(function(item) return group_of(item.c) == 1 end, items)
   return " Reading list%<   <CR> jump · ]s/[s next/previous · +/- size · q close"
@@ -524,6 +539,11 @@ local function make_buf(name)
     end
     state.all = not state.all
     M.render()
+  end)
+  map("A", "show or hide what an agent found", function()
+    local review = require("agent_review")
+    review.hide_findings = not review.hide_findings
+    review.refresh()
   end)
   map("+", "enlarge the panel", function() resize(RESIZE_STEP) end)
   map("-", "shrink the panel", function() resize(-RESIZE_STEP) end)
@@ -1074,6 +1094,9 @@ function M.jump(item)
   else
     if item.c.status ~= "open" then
       state.all = true -- else the panel could not show it
+    end
+    if core().is_hidden(item.c) then
+      require("agent_review").hide_findings = false -- likewise
     end
     if item.c.scope then
       jump_to_pr(item)

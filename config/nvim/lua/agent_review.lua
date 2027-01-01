@@ -55,7 +55,8 @@
 -- if that code is gone. WORKTREE comments only show in the worktree (`repo`)
 -- they were made in.
 --
--- The comments panel and :ReviewGo are in agent_review_panel.lua.
+-- The comments panel and :ReviewGo are in agent_review_panel.lua, which also shows
+-- the reading lists of agent_review_read.lua.
 
 local M = {}
 
@@ -879,6 +880,7 @@ end
 
 -- for agent_review_panel.lua
 M._core = {
+  dotfiles = DOTFILES,
   git = git,
   load = load,
   fingerprint = fingerprint,
@@ -920,6 +922,7 @@ function M.setup(opts)
   cmd("ReviewDelete", M.delete, { desc = "Delete review comment under cursor" })
   cmd("ReviewShow", M.show, { desc = "Show review comment thread under cursor" })
   cmd("ReviewList", function(o) panel.open(o.bang) end, { bang = true, desc = "Panel of open (! = all) review comments" })
+  cmd("ReviewRead", panel.open_stops, { desc = "Panel of what to read, in the agent's order" })
   cmd("ReviewGo", function(o) panel.go(o.args) end, {
     nargs = 1,
     complete = panel.complete,
@@ -938,6 +941,9 @@ function M.setup(opts)
   map("n", "<leader>rs", M.show, { desc = "Review: show thread" })
   map("n", "<leader>rl", function() panel.open(false) end, { desc = "Review: panel of open comments" })
   map("n", "<leader>rL", function() panel.open(true) end, { desc = "Review: panel of all comments" })
+  map("n", "<leader>ro", panel.open_stops, { desc = "Review: reading order" })
+  map("n", "]s", function() panel.step(1) end, { desc = "Review: next stop of the reading list" })
+  map("n", "[s", function() panel.step(-1) end, { desc = "Review: previous stop of the reading list" })
   -- discovery next to the other <leader>f pickers: every review keymap
   -- (descs all start with "Review:"); <CR> runs the selected one
   map("n", "<leader>fR", function()

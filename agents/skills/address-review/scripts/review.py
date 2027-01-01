@@ -70,7 +70,9 @@ means that it may be posted there; nobody changes the code for it. Once it is, i
 
 Every change is also appended to a permanent log, which outlives the clone and
 `prune`: ${XDG_STATE_HOME:-~/.local/state}/agent-review/<month>.<host>-<boot id>.jsonl.
-Several sandboxes may mount it, so again each machine has its own files. A line:
+In a sandbox that has the host's directory mounted at /mnt/agent-review, the log is
+there instead, unless XDG_STATE_HOME is set. Several sandboxes may mount it, so again
+each machine has its own files. A line:
 
     v, at, event, by    as above
     project   the origin remote as host/path, else the clone's directory name
@@ -101,6 +103,7 @@ OLD_FILE = "comments.jsonl"  # the store until 2026-12, imported when found
 STATUSES = ("open", "resolved", "wontfix")
 TANGENT = "tangent"  # kind of a question on the side, which only Neovim handles
 FEEDBACK_TAG = "@workflow-feedback"
+MOUNTED_LOG = "/mnt/agent-review"  # mono-jig mounts only under /mnt
 # How long to retry a file that another machine has just created: it can be
 # listed but impossible to open for a second or more.
 open_retry_s = 3.0
@@ -277,6 +280,8 @@ def change_from_nvim(store: str, change: dict) -> dict | None:
 
 
 def log_dir() -> str:
+    if not os.environ.get("XDG_STATE_HOME") and os.path.isdir(MOUNTED_LOG):
+        return MOUNTED_LOG
     state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
     return os.path.join(state, "agent-review")
 

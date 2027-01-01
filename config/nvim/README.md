@@ -211,7 +211,16 @@ Every change to a comment, yours or the agent's, is also appended to a log in
 the whole thread. It survives `review.py prune`, deleting the comment and
 deleting the clone. In a sandbox, mount that directory from the host, or the log
 goes away with the sandbox; several sandboxes can share it, because each writes
-its own file. Search it from anywhere:
+its own file. Where only paths under `/mnt` can be mounted (mono-jig), mount it at
+`/mnt/agent-review`: the log is used there if that directory exists. In
+`~/.mono-jig/jig.yaml`, after `mkdir -p ~/.local/state/agent-review` on the host:
+
+```yaml
+volumes:
+  - ~/.local/state/agent-review:/mnt/agent-review:rw
+```
+
+Search the log from anywhere:
 
 ```bash
 review=~/Dotfiles/agents/skills/address-review/scripts/review.py

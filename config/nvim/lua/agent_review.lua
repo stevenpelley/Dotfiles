@@ -388,7 +388,8 @@ end
 -- close() and then on_submit(text). If that raises an error or returns false,
 -- the text goes to the unnamed register, so it is never lost. The buffer is
 -- "acwrite", so writing it runs BufWriteCmd (the save) instead of touching a
--- file, and :q on unsaved text warns (E37).
+-- file, and :q on unsaved text warns (E37). Writing it from another window, with
+-- :wa or :wqa, does not send it: it may be half-written.
 local function input_buffer(initial, close, on_submit)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].buftype = "acwrite"
@@ -426,49 +427,27 @@ local function input_buffer(initial, close, on_submit)
     vim.bo[buf].modified = false
     run(function() finish(lines) end)
   end
+  -- tracked here, because :wa makes each buffer current while it writes it (but
+  -- without these events)
+  local focused = false
+  api.nvim_create_autocmd({ "BufEnter", "BufLeave" }, {
+    buffer = buf,
+    callback = function(ev) focused = ev.event == "BufEnter" end,
+  })
   api.nvim_create_autocmd("BufWriteCmd", {
     buffer = buf,
-    callback = function() submit(vim.schedule) end,
+    callback = function()
+      if focused then
+        submit(vim.schedule)
+      else
+        vim.notify("review: text you have not sent stays unsent", vim.log.levels.WARN)
+      end
+    end,
   })
   vim.keymap.set({ "n", "i" }, "<C-s>", function()
     submit(function(fn) fn() end)
   end, { buffer = buf, desc = "Save" })
   return buf
-end
-
--- input_buffer in a float. q/<Esc> cancel.
-local function input(title, initial, on_submit)
-  local win
-  local function close()
-    vim.cmd("stopinsert")
-    if api.nvim_win_is_valid(win) then
-      api.nvim_win_close(win, true)
-    end
-  end
-  local buf = input_buffer(initial, close, on_submit)
-  vim.bo[buf].bufhidden = "wipe"
-  local width = math.min(100, math.floor(vim.o.columns * 0.7))
-  local height = math.min(14, math.floor(vim.o.lines * 0.4))
-  win = api.nvim_open_win(buf, true, {
-    relative = "editor",
-    width = width,
-    height = height,
-    row = math.floor((vim.o.lines - height) / 2),
-    col = math.floor((vim.o.columns - width) / 2),
-    border = "rounded",
-    style = "minimal",
-    title = " " .. title .. " ",
-    title_pos = "center",
-    footer = " <C-s> / :w / ZZ save · q / <Esc> cancel ",
-    footer_pos = "center",
-  })
-  vim.wo[win].wrap = true
-  vim.wo[win].linebreak = true
-  vim.keymap.set("n", "q", close, { buffer = buf, desc = "Cancel" })
-  vim.keymap.set("n", "<Esc>", close, { buffer = buf, desc = "Cancel" })
-  if not initial or #initial == 0 then
-    vim.cmd("startinsert")
-  end
 end
 
 local function first_line(s)
@@ -670,14 +649,21 @@ local function capture(s, e)
     change(store, "add", c.id, { comment = c })
     vim.notify(string.format("review: %s saved (%s)", c.id, title))
     M.refresh()
+    return c, store
   end, title
 end
 
---- Add a comment on lines s..e (1-based, inclusive) of the current window.
+--- Write a comment on lines s..e (1-based, inclusive) of the current window, in
+--- the panel.
 function M.add(s, e)
+  local panel = require("agent_review_panel")
+  local loc = locate()
+  if loc and panel.resume_comment(loc, s, e) then
+    return
+  end
   local save_comment, title = capture(s, e)
-  if save_comment then
-    input("Review " .. title, nil, save_comment)
+  if loc and save_comment then
+    panel.comment(vim.tbl_extend("force", loc, { line_start = s, line_end = e }), title, save_comment)
   end
 end
 
@@ -752,7 +738,7 @@ end
 
 function M.edit()
   with_comment_at_cursor(function(c, store)
-    input("Edit " .. c.id, vim.split(c.body or "", "\n"), function(body)
+    require("agent_review_panel").edit({ c = c, store = store, top = locate().top }, function(body)
       local saved = change(store, "edit", c.id, { set = { body = body, stage = vim.NIL } })
       M.refresh()
       return saved
@@ -769,10 +755,6 @@ local function add_reply(c, store, body)
   return saved
 end
 
-local function reply_to(c, store)
-  input("Reply to " .. c.id, nil, function(body) return add_reply(c, store, body) end)
-end
-
 local function toggle(c, store)
   -- what the user saw decides, even if the agent has changed it since
   local closing = c.status == "open"
@@ -780,9 +762,12 @@ local function toggle(c, store)
   M.refresh()
 end
 
---- Reply to a comment (e.g. answering an agent's question); reopens it.
+--- Reply to a comment (e.g. answering an agent's question), in the panel;
+--- reopens it.
 function M.reply()
-  with_comment_at_cursor(reply_to)
+  with_comment_at_cursor(function(c, store)
+    require("agent_review_panel").reply({ c = c, store = store, top = locate().top })
+  end)
 end
 
 function M.toggle_resolved()
@@ -841,7 +826,8 @@ M._core = {
   anchor = anchor,
   first_line = first_line,
   thread_lines = thread_lines,
-  reply_to = reply_to,
+  add_reply = add_reply,
+  input_buffer = input_buffer,
   toggle = toggle,
 }
 

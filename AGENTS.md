@@ -117,7 +117,7 @@ ssh disconnects but not VM restarts).
   - shells: `bash -n install.sh` (syntax) and `bash -i -c 'echo ok'` (sources cleanly)
   - nvim: `nvim --headless +qa` (config loads)
   - agent_review: script a temp repo + `DiffviewOpen` headless; wait for
-    `view.cur_layout:is_files_loaded()` and invoke the float's `<C-S>`
+    `view.cur_layout:is_files_loaded()` and invoke the input split's `<C-S>`
     buffer-map callback to submit (diffview loads asynchronously). For jumps,
     also restack and re-run `DiffviewStack`, then `:ReviewGo <id>`. Also
     run several `review.py reply` at once. diffview sets a file's `symbol` only

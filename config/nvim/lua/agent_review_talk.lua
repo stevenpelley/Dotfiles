@@ -23,7 +23,7 @@ local INTRO = [[
 %s You are the agent side of a live code review: the reviewer reads the change in
 Neovim and tags or comments on lines that bother them. Each message is about one
 comment, and your answer is posted in its thread, in a narrow pane next to the
-code.
+code. Some messages are a side question instead, and say how to answer it.
 
 - You can read and search, but not change anything. Agreed changes are made
   later, in another session.
@@ -76,9 +76,13 @@ function M.setup(opts)
   })
 end
 
+function M.is_available()
+  return enabled and vim.fn.executable("claude") == 1
+end
+
 --- Does the live agent answer what the user says in this thread?
 function M.is_live(c)
-  return enabled and c.state ~= "approved" and c.status == "open" and vim.fn.executable("claude") == 1
+  return c.state ~= "approved" and c.status == "open" and M.is_available()
 end
 
 --- What to show under the thread, or nil.
@@ -205,7 +209,15 @@ end
 local function describe_reply(r)
   local who = r.by == "user" and "The reviewer replied: "
     or r.live and "You replied: " or "The session that makes the changes replied: "
-  return who .. (r.body or "")
+  local out = { who .. (r.body or "") }
+  for _, p in ipairs(r.places or {}) do
+    table.insert(out, "  place: " .. require("agent_review_places").describe(p))
+  end
+  return table.concat(out, "\n")
+end
+
+local function is_tangent(c)
+  return c.kind == "tangent"
 end
 
 local function describe(c)
@@ -214,11 +226,13 @@ local function describe(c)
     on = "the whole stack of PRs, whose branches are, from the bottom: " .. table.concat(c.branches, ", ")
   elseif c.scope then
     on = "the whole PR of branch " .. c.branch
+  elseif not c.path then
+    on = "no code in particular"
   else
     on = string.format("%s, lines %d-%d (%s side of the diff)", c.path, c.line_start, c.line_end, c.side or "new")
   end
   local out = {
-    "Comment " .. c.id .. ", on " .. on,
+    (is_tangent(c) and "Side question " .. c.id .. ", asked at " or "Comment " .. c.id .. ", on ") .. on,
     "worktree: " .. (c.repo or "?") .. (is_dir(c.repo) and "" or " (removed: read the code with git show <revision>:<path>)"),
     "revision: " .. (c.rev or c.head_sha or "?") .. (c.head_sha and ", HEAD " .. c.head_sha or "") .. (c.branch and " (" .. c.branch .. ")" or ""),
   }
@@ -234,9 +248,13 @@ local function describe(c)
   for _, line in ipairs(c.code or {}) do
     table.insert(out, "  | " .. line)
   end
-  table.insert(out, (c.tag and "The reviewer tagged this: " or "The reviewer wrote: ") .. (c.body or ""))
+  table.insert(out, (is_tangent(c) and "The reviewer asks: " or c.tag and "The reviewer tagged this: "
+    or "The reviewer wrote: ") .. (c.body or ""))
   for _, r in ipairs(c.replies or {}) do
     table.insert(out, describe_reply(r))
+  end
+  if is_tangent(c) then
+    table.insert(out, "\n" .. require("agent_review_places").INSTRUCTIONS)
   end
   return table.concat(out, "\n")
 end
@@ -254,9 +272,10 @@ local function message(talk, c)
   end
   talk.seen[c.id] = { body = c.body, replies = replies }
   if seen and seen.body == c.body and #news > 0 then
-    return "Comment " .. c.id .. ". " .. table.concat(news, "\n")
+    return (is_tangent(c) and "Side question " or "Comment ") .. c.id .. ". " .. table.concat(news, "\n")
+      .. (is_tangent(c) and "\n\nAnswer it in the same way as before, with a places block if the code has the answer." or "")
   end
-  return (seen and seen.body ~= c.body and "The reviewer has rewritten this comment. Answer it as it is now.\n\n" or "")
+  return (seen and seen.body ~= c.body and "The reviewer has rewritten this. Answer it as it is now.\n\n" or "")
     .. describe(c)
 end
 

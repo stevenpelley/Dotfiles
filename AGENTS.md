@@ -57,7 +57,9 @@ ssh disconnects but not VM restarts).
   by a rename. It also appends every change to a permanent log, described
   there. The log holds code and comments from private repositories: never
   commit any of it. `agent_review_talk.lua` runs `claude` for the live conversation
-  about tags. `agent_review_read.lua` shows the reading lists that
+  about tags. `agent_review_places.lua` has the places in answers to tangents
+  (questions on the side, `kind = "tangent"`): `review.py` must keep hiding
+  those from `address-review`. `agent_review_read.lua` shows the reading lists that
   `agents/skills/reading-list/scripts/reading_list.py` writes: change both
   together. That script imports `review.py` from the `address-review` skill next
   to it

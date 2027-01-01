@@ -24,6 +24,8 @@ agent_review.lua describes the fields of a comment.
     review.py log --import               add this repository's comments to the log
 
 TEXT may be - to read it from standard input, which avoids shell quoting.
+The user's questions on the side (kind "tangent") are not comments: only dump,
+change, prune and log include them.
 IDs may be abbreviated to any unique prefix. Run inside the repository (or
 pass --repo DIR); searching the log works anywhere.
 
@@ -80,6 +82,7 @@ STORE_DIR = "agent-review"
 CHANGES_DIR = "changes"
 OLD_FILE = "comments.jsonl"  # the store until 2026-12, imported when found
 STATUSES = ("open", "resolved", "wontfix")
+TANGENT = "tangent"  # kind of a question on the side, which only Neovim handles
 FEEDBACK_TAG = "@workflow-feedback"
 # How long to retry a file that another machine has just created: it can be
 # listed but impossible to open for a second or more.
@@ -229,11 +232,11 @@ def import_old(store: str) -> list[str]:
     return []
 
 
-def load_or_warn(store: str) -> list[dict]:
+def load_or_warn(store: str, tangents: bool = False) -> list[dict]:
     items, problems = load(store)
     for problem in problems:
         print(f"review.py: {problem}", file=sys.stderr)
-    return items
+    return [c for c in items if tangents or c.get("kind") != TANGENT]
 
 
 def save_change(store: str, event: str, by: str, comment: dict, what: dict) -> None:
@@ -351,16 +354,20 @@ def where(c: dict) -> str:
         return f"the whole stack ({', '.join(c.get('branches') or [])})"
     if c.get("scope"):
         return f"the whole PR {c.get('branch')}"
+    if not c.get("path"):
+        return "(not on code)"
     return f"{c.get('path')}:{c.get('line_start')}-{c.get('line_end')}"
 
 
 def render_logged(c: dict) -> str:
     """A comment from the log, using nothing but the log: its clone may be gone."""
     deleted = c["history"][-1]["event"] == "delete"
-    out = [f"## {c['id']} [{'deleted' if deleted else c.get('status', '?')}] {c['project']} {where(c)}"]
+    state = "deleted" if deleted else c.get("status", "?")
+    kind = "question on the side, " if c.get("kind") == TANGENT else ""
+    out = [f"## {c['id']} [{kind}{state}] {c['project']} {where(c)}"]
     out[0] += f"  ({c['context']})" if c.get("context") else ""
     branch = c.get("branch") or (c.get("head") if not is_sha(c.get("head")) else None)
-    viewed = [] if c.get("scope") else [f"{short(c.get('rev'))} ({c.get('side', 'new')} side)"]
+    viewed = [] if c.get("scope") or not c.get("path") else [f"{short(c.get('rev'))} ({c.get('side', 'new')} side)"]
     viewed.append(f"HEAD {short(c.get('head_sha'))}" + (f" ({branch})" if branch else ""))
     out.append("viewed: " + ", ".join(viewed))
     if c.get("commits"):
@@ -491,6 +498,8 @@ def render_thread(c: dict) -> list[str]:
         by = r.get("by", "?") + (", live" if r.get("live") else "")
         out.append(f"reply from {by} ({r.get('at', '')}{fixed}):")
         out.extend(f"  {line}" for line in (r.get("body") or "").splitlines())
+        for p in r.get("places") or []:
+            out.append(f"  - {p.get('path')}:{p.get('line_start')}  {p.get('note') or ''}".rstrip())
     return out
 
 
@@ -616,12 +625,12 @@ def main() -> None:
     elif args.cmd == "show":
         print(render(find(load_or_warn(path), args.id), args.repo))
     elif args.cmd == "log":
-        items = load_or_warn(path)
+        items = load_or_warn(path, tangents=True)
         for c in items:
             write_log(path, "import", "user", c)
         print(f"added {len(items)} comment(s) to {log_dir()}")
     elif args.cmd == "prune":
-        items = load_or_warn(path)
+        items = load_or_warn(path, tangents=True)
         closed = [c for c in items if c.get("status") != "open"]
         for c in closed:
             save_change(path, "prune", "agent", c, {})

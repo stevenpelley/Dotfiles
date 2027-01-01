@@ -31,6 +31,10 @@ function M.views()
   return out
 end
 
+function M.is_diff_tab(tab)
+  return vim.iter(M.views()):any(function(v) return v.tabpage == tab end)
+end
+
 local function entries(view)
   if view.files and view.files.iter then
     local out = {}

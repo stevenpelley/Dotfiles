@@ -152,6 +152,8 @@ A tag you can write in a comment or reply:
 | `<leader>rc` (normal / visual) · `:ReviewComment` | comment on line / selection, written in the panel at the bottom: `<C-s>`, `:w` or `ZZ` saves, `q` leaves it |
 | `<leader>rt` (normal / visual) · `:ReviewTag [name]` | tag the line / selection from a menu, one key: `c` too complex, `i` too indirect, `x` needs explanation, `w` why this way?, `p` wrong place. Saved at once, then answered in the panel (see below) |
 | `<leader>ra` · `:ReviewAbout [branch\|stack\|id]` | comment on something else than the code at the cursor, from a menu: this PR, the whole stack, another PR, or a reply in any open thread |
+| `<leader>rq` (normal / visual) · `:ReviewAsk [question]` | ask the agent something on the side, such as where a thing is defined (see [below](#questions-on-the-side)) |
+| `<leader>rb` · `:ReviewBack` | go back to where you were before jumping to a place in an answer |
 | `<leader>rs` · `:ReviewShow` | show the thread (incl. agent replies) |
 | `<leader>rr` · `:ReviewReply` | reply (reopens the comment), in a split under its thread in the panel |
 | `<leader>re` / `rx` / `rd` | edit / toggle resolved / delete, also for the comment shown when the cursor is in the panel |
@@ -244,6 +246,32 @@ nvim, then review its changes with `:DiffviewOpen` (or `<leader>gg` in
 lazygit). `:Inspect` with the cursor on a token shows exactly what is coloring
 it and why. `:h index` lists every built-in key; plugins document themselves
 under `:h <plugin>`.
+
+### Questions on the side
+
+`<leader>rq` asks the agent something that is not a comment on the change, usually
+where a mechanism is defined or how it works. The line or selection goes along, so
+"where is this defined?" is enough; in the panel or another window without code, the
+question goes alone. The answer comes in a thread, with the places it is about:
+
+```
+Every allowed name resolves to one address, where a helper in the guest listens.
+1. guest/helper.py:48  guest side
+2. jig/brokerhost.go:53  host side
+```
+
+- In the panel, `1` to `9` go to a place of the newest answer, and `<CR>` to the one
+  on the cursor's line. It opens in the diff that shows that code, if there is one,
+  else as a file in a tab that all such places share.
+- `<leader>rb` goes back to the code you were reading, also after several places. Use
+  it rather than `<C-o>`, which in a diff can put another file in one half.
+- nvim finds a place by the text of its first line, not by the agent's line number. If
+  the file doesn't have that line, the list says so.
+- `r` asks on, `x` closes the question, and `c` starts a review comment on the code
+  where you asked it.
+- Questions have a group of their own in the panel and a `?` sign. `address-review`
+  never sees them. They are in the log.
+- They need the live agent (above). For the definition of a name, `gd` is faster.
 
 ### Reading lists
 

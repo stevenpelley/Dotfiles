@@ -14,6 +14,11 @@
 -- split, so that you can leave it to look at code and come back. A thread that is
 -- live always has it, ready to go on with the discussion.
 --
+-- A tangent (a question on the side) is a thread too, in a group of its own. The
+-- number keys go to the places in its answer, and back() returns to the code you
+-- were reading: in a diff, <C-o> and the quickfix commands would put another file in
+-- one half of it.
+--
 -- Comments are the ones recorded by agent_review.lua, for the repositories of
 -- the open diffview tabs, the file the panel was opened from, and the cwd.
 
@@ -36,6 +41,7 @@ local function core()
 end
 
 local reading = require("agent_review_read")
+local places = require("agent_review_places")
 
 ---@class AgentReviewItem
 ---@field c table the comment
@@ -45,11 +51,19 @@ local reading = require("agent_review_read")
 ---@field order? number where it is in the list: by tab and file, those not on code first
 ---@field stop? integer it is this stop of a reading list, not a comment
 ---@field list? AgentReviewList
+---@field place? boolean it is a place in the answer to a tangent, and c.id is the tangent's
+
+---@class AgentReviewPosition where the user was reading
+---@field win integer
+---@field buf integer
+---@field cursor integer[]
+---@field target? AgentReviewTarget its diff, if it was in one
 
 ---@class AgentReviewDraft
 ---@field buf integer
 ---@field title string
 ---@field approved boolean the state the comment gets when this is sent
+---@field tangent? boolean it is about a tangent, which has no state to choose
 ---@field reply_to? string id of the comment, for a reply
 ---@field was? boolean for a reply: whether that comment was approved when last looked at
 ---@field asked? boolean the user opened it, so it stays while it is empty
@@ -71,6 +85,11 @@ local state = {
   drafts = {}, ---@type table<string, AgentReviewDraft> unsent text, by what it is for
   draft = nil, ---@type string? key of the draft that is shown
   origin = nil, ---@type integer? window to go back to from the draft
+  place_at = {}, ---@type table<integer, table> thread line -> place in an answer
+  code_win = nil, ---@type integer? the last window the user was in outside the panel
+  back = nil, ---@type AgentReviewPosition? where the user was before going to a place
+  landed = nil, ---@type { win: integer, buf: integer }? the place last gone to
+  place_win = nil, ---@type integer? window with files opened for places
   jump = 0, -- counts jumps, so a newer one cancels a slower older one
 }
 
@@ -104,13 +123,17 @@ local GROUPS = {
   "The agent is answering",
   "For address-review to answer",
   "Approved: for address-review to change",
+  "Your questions on the side",
   "Closed",
 }
+local TANGENTS = 5
 local CLOSED = #GROUPS
 
 local function group_of(c)
   if c.status ~= "open" then
     return CLOSED
+  elseif core().is_tangent(c) then
+    return TANGENTS
   elseif core().is_approved(c) then
     return 4
   elseif require("agent_review_talk").status(c.id) then
@@ -186,6 +209,9 @@ local function thread_bar(c)
     return " Thread"
   elseif c.status ~= "open" then
     return " Thread   " .. c.status:upper() .. " · r: reply, reopens it"
+  elseif core().is_tangent(c) then
+    return " Thread   QUESTION%<" .. (#places.latest(c) > 0 and " · 1-9: go to place" or "")
+      .. " · r: ask on · c: make it a comment · x: done"
   elseif core().is_approved(c) then
     return " Thread   APPROVED, to be changed · r: reply · L: discuss it live instead"
   end
@@ -195,19 +221,19 @@ end
 local shown_thread
 local function render_thread()
   local item = selected()
-  local lines
+  local lines, last_reply
+  state.place_at = {}
   if not item then
     lines = state.mode == "stops" and {} or { "No review comments." }
   elseif item.stop then
     lines = reading.detail(item)
   else
-    lines = core().thread_lines(item.c)
+    lines, last_reply, state.place_at = core().thread_lines(item.c)
   end
   for _, w in ipairs(wins_of(state.thread_buf)) do
     local bar = item and item.stop and " Stop" or thread_bar(item and item.c)
     api.nvim_set_option_value("winbar", bar, { win = w, scope = "local" })
   end
-  local length = #lines
   local status = item and require("agent_review_talk").status(item.c.id)
   if status then
     vim.list_extend(lines, { "", "*" .. status .. "*" })
@@ -220,10 +246,7 @@ local function render_thread()
   set_lines(state.thread_buf, lines)
   -- the newest reply is what you came for
   for _, w in ipairs(wins_of(state.thread_buf)) do
-    local replies = item and item.c.replies or {}
-    local last = replies[#replies]
-    local from = last and length - #vim.split(last.body or "", "\n") or 1
-    from = math.max(from, 1)
+    local from = last_reply or 1
     api.nvim_win_call(w, function() vim.fn.winrestview({ lnum = from, col = 0, topline = from }) end)
   end
 end
@@ -252,7 +275,7 @@ local function comment_rows(items)
   for _, item in ipairs(items) do
     if item.c.scope then
       item.order = general_order(item, shown)
-    else
+    elseif item.c.path then
       item.target = diffs.target_for(item.c, item.store, shown, false)
       item.order = item.target and item.target.order
     end
@@ -282,7 +305,10 @@ local function comment_rows(items)
       for _, item in ipairs(group) do
         local c = item.c
         local prefix = string.format("  %s %s", c.id, core().where(c))
-        local note = item.order and "" or " (not in an open diff)"
+        local note = (item.order or not (c.path or c.scope)) and "" or " (not in an open diff)"
+        if g == TANGENTS and require("agent_review_talk").status(c.id) then
+          note = note .. " (answering)"
+        end
         table.insert(lines, prefix .. note .. "  " .. core().first_line(c.body))
         table.insert(marks, { #lines - 1, 0, g == CLOSED and "Comment" or "Directory", #prefix })
         if note ~= "" then
@@ -431,6 +457,29 @@ function M.close()
   stop_polling()
 end
 
+local function is_panel_buf(buf)
+  return buf == state.list_buf or buf == state.thread_buf
+    or vim.iter(pairs(state.drafts)):any(function(_, d) return d.buf == buf end)
+end
+
+--- Called when the user leaves a window: remembers the last one with code.
+function M.left_window()
+  local win = api.nvim_get_current_win()
+  if api.nvim_win_get_config(win).relative == "" and not is_panel_buf(api.nvim_win_get_buf(win)) then
+    state.code_win = win
+  end
+end
+
+-- Go to place n of the tangent that is shown. False if there is none.
+local function go_to_place(n)
+  local item = selected()
+  local place = item and core().is_tangent(item.c) and places.latest(item.c)[n]
+  if place then
+    vim.schedule(function() M.jump(places.item(place, item)) end)
+  end
+  return place ~= nil and place ~= false
+end
+
 local function make_buf(name)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "hide"
@@ -450,13 +499,25 @@ local function make_buf(name)
   map("<CR>", "jump to the code", function()
     -- in the list, the row; it may not be what the right window shows
     local item = state.items[buf == state.list_buf and row_id() or state.cur]
-    if item then
+    local place = buf == state.thread_buf and state.place_at[api.nvim_win_get_cursor(0)[1]]
+    if item and place then
+      M.jump(places.item(place, item))
+    elseif item then
       M.jump(item)
     end
   end)
   map("r", "reply (reopens)", on_selected(function(item) M.reply(item) end))
   map("L", "discuss live or approve", on_selected(function(item) core().toggle_approved(item.c, item.store) end))
   map("x", "toggle resolved", on_selected(function(item) core().toggle(item.c, item.store) end))
+  map("c", "make a comment of a question", on_selected(function(item)
+    if core().is_tangent(item.c) then
+      core().comment_from(item)
+    end
+  end))
+  for n = 1, 9 do -- otherwise a count, as usual
+    vim.keymap.set("n", tostring(n), function() return go_to_place(n) and "" or tostring(n) end,
+      { buffer = buf, expr = true, desc = "Review: go to place " .. n .. " of an answer" })
+  end
   map("a", "show or hide closed comments", function()
     if state.mode ~= "comments" then
       return
@@ -508,8 +569,11 @@ local function set_win_options(win, winbar)
 end
 
 local function draft_bar(draft)
-  return " " .. draft.title:gsub("%%", "%%%%")
-    .. (draft.approved and "   sends as APPROVED%< · L: live" or "   sends as LIVE%< · L: approved")
+  local about = " " .. draft.title:gsub("%%", "%%%%")
+  if draft.tangent then
+    return about .. "%< · <C-s>: ask · q: leave"
+  end
+  return about .. (draft.approved and "   sends as APPROVED%< · L: live" or "   sends as LIVE%< · L: approved")
     .. " · <C-s>: send · q: leave"
 end
 
@@ -630,6 +694,9 @@ local function new_draft(key, title, approved, initial, submit)
   draft = { buf = buf, title = title, approved = approved }
   vim.bo[buf].bufhidden = "hide"
   vim.keymap.set("n", "L", function()
+    if draft.tangent then
+      return
+    end
     draft.approved = not draft.approved
     show()
   end, { buffer = buf, desc = "Discuss live, or approve" })
@@ -659,6 +726,7 @@ local function reply_draft(item)
       return core().add_reply(c, item.store, text, to)
     end)
     draft.reply_to = c.id
+    draft.tangent = core().is_tangent(c)
   elseif draft.was ~= approved then
     draft.approved = approved -- switched in the thread since
   end
@@ -735,17 +803,21 @@ function M.edit(item, submit)
   select_comment(item)
   local c, key = item.c, "edit " .. item.c.id
   write(key, function()
-    return new_draft(key, "Edit " .. c.id, core().is_approved(c), vim.split(c.body or "", "\n"), submit)
+    local draft = new_draft(key, "Edit " .. c.id, core().is_approved(c), vim.split(c.body or "", "\n"), submit)
+    draft.tangent = core().is_tangent(c)
+    return draft
   end)
 end
 
---- Show the unsent new comment on any of the lines s..e again, if there is one.
+--- Show the unsent new comment, or tangent, on any of the lines s..e again, if there
+--- is one.
 ---@param loc AgentReviewLoc
-function M.resume_comment(loc, s, e)
+---@param tangent? boolean
+function M.resume_comment(loc, s, e, tangent)
   for key in pairs(state.drafts) do
     local draft = draft_of(key)
     local at = draft and draft.at
-    if at and at.top == loc.top and at.path == loc.path and at.rev == loc.rev and at.side == loc.side
+    if at and (draft.tangent or false) == (tangent or false) and at.top == loc.top and at.path == loc.path and at.rev == loc.rev and at.side == loc.side
       and at.line_start <= e and at.line_end >= s then
       write(key)
       return true
@@ -755,16 +827,19 @@ function M.resume_comment(loc, s, e)
 end
 
 --- Write a new comment on the code at `at`. submit(text, state) returns the comment
---- and its store; its thread is then shown.
-function M.comment(at, title, submit)
+--- and its store; its thread is then shown. tangent: it is a question on the side.
+---@param tangent? boolean
+function M.comment(at, title, submit, tangent)
   state.top = at.top
-  local key = "new " .. title .. " " .. at.top .. " " .. at.side
+  local key = (tangent and "ask " or "new ") .. title .. " " .. at.top .. " " .. at.side
   write(key, function()
-    local draft = new_draft(key, "New comment on " .. title, true, nil, function(text, to)
+    local heading = (tangent and "Question, at " or "New comment on ") .. title
+    local draft = new_draft(key, heading, not tangent, nil, function(text, to)
       local c, store = submit(text, to)
       M.show_comment({ c = c, store = store, top = c.repo })
     end)
     draft.at = at
+    draft.tangent = tangent
     return draft
   end)
 end
@@ -818,7 +893,7 @@ local function put_cursor(win, item)
 end
 
 local function report(item, how, row)
-  local id, warn = item.stop and "stop " .. item.stop or item.c.id, vim.log.levels.WARN
+  local id, warn = item.stop and "stop " .. item.stop or item.place and item.c.path or item.c.id, vim.log.levels.WARN
   if how == "gone" then
     vim.notify(string.format("review: the code of %s has changed; this is its old line number, %d", id, row), warn)
   elseif how == "ambiguous" then
@@ -840,6 +915,120 @@ local function jump_to_pr(item)
   state.top = item.top
   show()
   M.render()
+end
+
+-- Calls fn(win) once the diff of target is shown; not if the user jumps again first.
+local function show_diff(target, fn)
+  local jump = state.jump
+  api.nvim_set_current_tabpage(target.view.tabpage)
+  if not diffs.loaded_window(target) then
+    target.view:set_file(target.entry, false, true)
+  end
+  local started = vim.uv.now()
+  local function finish()
+    if jump ~= state.jump or not api.nvim_tabpage_is_valid(target.view.tabpage) then
+      return
+    end
+    local win = diffs.loaded_window(target)
+    if win then
+      fn(win)
+    elseif vim.uv.now() - started > OPEN_TIMEOUT_MS then
+      vim.notify("review: diffview did not open " .. target.path, vim.log.levels.ERROR)
+    else
+      vim.defer_fn(finish, 10)
+    end
+  end
+  finish()
+end
+
+-- Where the user is reading, or was before entering the panel.
+---@return AgentReviewPosition?
+local function position()
+  M.left_window() -- if this is called from the code
+  local win = state.code_win
+  if not (win and api.nvim_win_is_valid(win)) then
+    return nil
+  end
+  local out = { win = win, buf = api.nvim_win_get_buf(win), cursor = api.nvim_win_get_cursor(win) }
+  for _, files in pairs(diffs.shown_files()) do
+    for _, f in ipairs(files) do
+      if f.view.tabpage == api.nvim_win_get_tabpage(win) and diffs.loaded_window(f) == win then
+        out.target = f
+      end
+    end
+  end
+  return out
+end
+
+--- Go back to where the user was before going to a place, or to several in a row.
+function M.back()
+  local to = state.back
+  state.back, state.landed = nil, nil
+  state.jump = state.jump + 1
+  local function restore(win)
+    show()
+    M.render()
+    api.nvim_set_current_win(win)
+    pcall(api.nvim_win_set_cursor, win, to.cursor)
+    vim.cmd("normal! zvzz")
+  end
+  if to and to.target and api.nvim_tabpage_is_valid(to.target.view.tabpage) then
+    show_diff(to.target, restore)
+  elseif to and not to.target and api.nvim_win_is_valid(to.win) and api.nvim_buf_is_valid(to.buf) then
+    api.nvim_set_current_win(to.win)
+    api.nvim_win_set_buf(to.win, to.buf)
+    restore(to.win)
+  else
+    vim.notify("review: " .. (to and "the window you came from is closed" or "no place to go back from"))
+  end
+end
+
+-- Open the file of a place that no open diff shows. All such files share one tab.
+local function open_place(item)
+  local path = places.file(item.c.path, vim.fn.isdirectory(item.c.repo) == 1 and item.c.repo or item.top)
+  if vim.fn.filereadable(path) == 0 then
+    vim.notify("review: cannot read " .. path, vim.log.levels.WARN)
+    return
+  end
+  local win = state.place_win
+  if win and api.nvim_win_is_valid(win) and not diffs.is_diff_tab(api.nvim_win_get_tabpage(win)) then
+    api.nvim_set_current_win(win)
+    vim.cmd.edit({ args = { path }, magic = { file = false, bar = false } })
+  else
+    vim.cmd.tabedit({ args = { path }, magic = { file = false, bar = false } })
+    state.place_win = api.nvim_get_current_win()
+  end
+  show()
+  M.render()
+  return state.place_win
+end
+
+-- Go to a place in an answer: in a diff that has its code, else in the file.
+---@param item AgentReviewItem
+local function jump_to_place(item)
+  local from = position()
+  local landed = state.landed
+  if from and not (landed and state.back and landed.win == from.win and landed.buf == from.buf) then
+    state.back = from -- else the user has only come from another place
+  end
+  local function land(win)
+    local row, how = put_cursor(win, item)
+    report(item, how, row)
+    state.landed = { win = win, buf = api.nvim_win_get_buf(win) }
+  end
+  local target = diffs.target_for(item.c, item.store, diffs.shown_files(), true)
+  if target and target.has_code then
+    show_diff(target, function(win)
+      show()
+      M.render()
+      land(win)
+    end)
+    return
+  end
+  local win = open_place(item)
+  if win then
+    land(win)
+  end
 end
 
 -- No open diff shows the comment: open the file itself.
@@ -866,8 +1055,11 @@ function M.jump(item)
     item = reading.resume(item)
   end
   state.jump = state.jump + 1
-  local jump = state.jump
   state.cur = item.c.id
+  if item.place then
+    jump_to_place(item)
+    return
+  end
   local target
   if item.stop then
     state.mode, state.stop = "stops", item.c.id
@@ -887,6 +1079,12 @@ function M.jump(item)
       jump_to_pr(item)
       return
     end
+    if not item.c.path then -- a tangent that was not asked at code: there is only the thread
+      state.top = item.top
+      show()
+      M.render()
+      return
+    end
     target = diffs.target_for(item.c, item.store, diffs.shown_files(), true)
   end
   if not target then
@@ -897,31 +1095,15 @@ function M.jump(item)
     return
   end
 
-  api.nvim_set_current_tabpage(target.view.tabpage)
-  if not diffs.loaded_window(target) then
-    target.view:set_file(target.entry, false, true)
-  end
-  local started = vim.uv.now()
-  local function finish()
-    if jump ~= state.jump or not api.nvim_tabpage_is_valid(target.view.tabpage) then
-      return
+  show_diff(target, function(win)
+    if item.stop then
+      reading.visit(item)
     end
-    local win = diffs.loaded_window(target)
-    if win then
-      if item.stop then
-        reading.visit(item)
-      end
-      show()
-      M.render()
-      local row, how = put_cursor(win, item)
-      report(item, how, row)
-    elseif vim.uv.now() - started > OPEN_TIMEOUT_MS then
-      vim.notify("review: diffview did not open " .. target.path, vim.log.levels.ERROR)
-    else
-      vim.defer_fn(finish, 10)
-    end
-  end
-  finish()
+    show()
+    M.render()
+    local row, how = put_cursor(win, item)
+    report(item, how, row)
+  end)
 end
 
 --- Go to the next (by = 1) or previous (by = -1) stop of the reading lists.

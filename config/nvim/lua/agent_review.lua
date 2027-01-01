@@ -18,7 +18,10 @@
 -- keeps a permanent log of every change, outside the repository.
 --
 -- Schema (all optional fields are omitted rather than null):
---   id          "r" + 6 hex chars
+--   id          "r" + 6 hex chars; "t" + 6 for a tangent
+--   kind        "tangent" for a question on the side, which is not a comment on the
+--               change: address-review never sees it, and it has no state to
+--               approve. Without path, lines and so on if asked away from code
 --   status      "open" | "resolved" | "wontfix"
 --   state       of an open comment: "approved": address-review makes the change,
 --               and replies are notes for it; "live": still being discussed, and
@@ -47,7 +50,9 @@
 --               no rev, path, lines or other fields about code; head_sha is the tip
 --   body        the comment text
 --   replies     [{ by = "user" | "agent", body, at, commit?, live? }]; live: from
---               the conversation in agent_review_talk.lua, not address-review
+--               the conversation in agent_review_talk.lua, not address-review.
+--               An answer to a tangent may have `places`: agent_review_places.lua
+--   from        id of the tangent that a comment was made from
 --   tag         what was chosen in the tag menu, e.g. "complex" (see TAGS)
 --   stage       "tagged": only the tag was chosen, and `body` is its label. Gone
 --               once the user edits the comment or replies in their own words
@@ -64,6 +69,7 @@
 local M = {}
 
 local talk = require("agent_review_talk")
+local places = require("agent_review_places")
 
 local api = vim.api
 local ns = api.nvim_create_namespace("agent_review")
@@ -222,8 +228,8 @@ local function now()
   return os.date("!%Y-%m-%dT%H:%M:%SZ")
 end
 
-local function new_id()
-  return "r" .. vim.fn.sha256(tostring(vim.uv.hrtime()) .. tostring(math.random())):sub(1, 6)
+local function new_id(prefix)
+  return (prefix or "r") .. vim.fn.sha256(tostring(vim.uv.hrtime()) .. tostring(math.random())):sub(1, 6)
 end
 
 -- location of a window: which repo/rev/path its buffer shows -----------------
@@ -513,10 +519,11 @@ local function place(buf, lines, c)
   local s, e = anchor(lines, c)
   s, e = math.min(s, n) - 1, math.min(e, n) - 1
   local open = c.status == "open"
-  local hl = open and "DiagnosticWarn" or "Comment"
+  local tangent = c.kind == "tangent"
+  local hl = not open and "Comment" or tangent and "DiagnosticInfo" or "DiagnosticWarn"
   for row = s, e do
     pcall(api.nvim_buf_set_extmark, buf, ns, row, 0, {
-      sign_text = row == s and (open and "◆" or "◇") or "│",
+      sign_text = row == s and (tangent and "?" or open and "◆" or "◇") or "│",
       sign_hl_group = hl,
       priority = 20,
     })
@@ -629,10 +636,16 @@ local function is_approved(c)
   return c.state == "approved"
 end
 
+local function is_tangent(c)
+  return c.kind == "tangent"
+end
+
 -- What a comment is on, for people.
 local function where(c)
   if c.scope then
     return c.scope == "stack" and "the whole stack" or "PR " .. c.branch
+  elseif not c.path then
+    return "no code" -- a tangent
   end
   return string.format("%s:%d", c.path, c.line_start or 1)
 end
@@ -667,7 +680,7 @@ local function capture(s, e)
   local title = string.format("%s %s:%d-%d", short(loc.rev), loc.path, s, e)
   return function(body, extra)
     local c = vim.tbl_extend("error", {
-      id = new_id(),
+      id = new_id(extra and extra.kind == "tangent" and "t" or "r"),
       status = "open",
       created = now(),
       repo = loc.top,
@@ -815,6 +828,88 @@ function M.about(what)
   end)
 end
 
+-- Returns save(body, extra) and a title, as capture does, for a tangent that is not
+-- on code.
+local function capture_nothing()
+  local _, top = pr_branches()
+  local store = top and store_for(top)
+  if not store then
+    vim.notify("review: not in a git repository", vim.log.levels.WARN)
+    return
+  end
+  local head_sha = full_sha("HEAD", top)
+  return function(body, extra)
+    return save_new(store, vim.tbl_extend("error", {
+      id = new_id("t"), status = "open", created = now(), repo = top, head_sha = head_sha, body = body,
+    }, extra), "no code")
+  end, "no code", top
+end
+
+--- Ask the live agent something on the side, such as where a thing is defined. Lines
+--- s..e of the current window go along, if it shows code of a repository. Without a
+--- question, opens the writing split for it.
+function M.ask(s, e, question)
+  if not talk.is_available() then
+    vim.notify("review: questions are answered by the live agent, which is off or has no `claude` to run",
+      vim.log.levels.WARN)
+    return
+  end
+  local panel = require("agent_review_panel")
+  local written = question and vim.trim(question) ~= ""
+  local loc = locate()
+  if loc and not written and panel.resume_comment(loc, s, e, true) then
+    return
+  end
+  local save_tangent, title, top
+  if loc then
+    save_tangent, title = capture(s, e)
+  else
+    save_tangent, title, top = capture_nothing()
+  end
+  if not save_tangent then
+    return
+  end
+  local function save(body)
+    local c, store = save_tangent(body, { kind = "tangent", state = "live" })
+    talk.send(c, store)
+    return c, store
+  end
+  if written then
+    local c, store = save(vim.trim(question))
+    panel.show_comment({ c = c, store = store, top = c.repo })
+    return
+  end
+  local at = loc and vim.tbl_extend("force", loc, { line_start = s, line_end = e }) or { top = top, side = "none" }
+  panel.comment(at, title, save, true)
+end
+
+-- What the record of a tangent says about the code it was asked at.
+local CODE_FIELDS = { "repo", "head", "branch", "head_sha", "rev", "side", "other_rev", "path", "other_path",
+  "line_start", "line_end", "code", "context", "commits" }
+
+--- Write a review comment on the code where a tangent was asked.
+---@param item AgentReviewItem
+local function comment_from(item)
+  local t = item.c
+  if not t.path then
+    vim.notify("review: " .. t.id .. " was not asked at code; :ReviewAbout comments on a PR or the stack")
+    return
+  end
+  local at = { top = t.repo, path = t.path, rev = t.rev, side = t.side, line_start = t.line_start, line_end = t.line_end }
+  local title = where(t) .. ", from " .. t.id
+  require("agent_review_panel").comment(at, title, function(body, state)
+    local c = { id = new_id(), status = "open", state = state, created = now(), body = body, from = t.id }
+    for _, name in ipairs(CODE_FIELDS) do
+      c[name] = t[name]
+    end
+    local _, store = save_new(item.store, c, title)
+    if talk.is_live(c) then
+      talk.send(c, store)
+    end
+    return c, store
+  end)
+end
+
 -- Menu of TAGS at the cursor; one key picks. Calls fn(tag) once it is closed.
 local function pick_tag(fn)
   local lines, width = {}, 0
@@ -922,7 +1017,12 @@ local function add_agent_reply(c, store, body)
       return -- while the agent was answering: what was approved is the thread without this
     end
   end
-  change(store, "reply", c.id, { by = "agent", reply = { by = "agent", body = body, at = now(), live = true } })
+  local found
+  if is_tangent(c) then
+    body, found = places.from_answer(body, c)
+  end
+  change(store, "reply", c.id,
+    { by = "agent", reply = { by = "agent", body = body, at = now(), live = true, places = found } })
   M.refresh()
 end
 
@@ -935,6 +1035,10 @@ end
 
 -- Switch an open comment between approved and live.
 local function toggle_approved(c, store)
+  if is_tangent(c) then
+    vim.notify("review: " .. c.id .. " is a question, so there is nothing to approve; c makes a comment of it")
+    return
+  end
   if c.status ~= "open" then
     vim.notify("review: " .. c.id .. " is closed; reply to it to reopen it")
     return
@@ -974,10 +1078,12 @@ function M.delete()
   end)
 end
 
--- the whole comment thread as markdown
+-- The whole comment thread as markdown, the line its last reply starts on, and the
+-- place that each line is about, if any.
+---@return string[], integer?, table<integer, table>
 local function thread_lines(c)
-  local state = c.status == "open" and (is_approved(c) and "approved" or "live") or c.status
-  local on = c.scope and where(c) or string.format("%s %s:%d-%d", short(c.rev), c.path, c.line_start, c.line_end)
+  local state = c.status ~= "open" and c.status or is_tangent(c) and "question" or is_approved(c) and "approved" or "live"
+  local on = (c.scope or not c.path) and where(c) or string.format("%s %s:%d-%d", short(c.rev), c.path, c.line_start, c.line_end)
   local lines = { string.format("**%s** · %s · %s", c.id, state, on) }
   if c.branches then
     table.insert(lines, "PRs: " .. table.concat(c.branches, ", "))
@@ -993,17 +1099,23 @@ local function thread_lines(c)
   end
   table.insert(lines, "")
   vim.list_extend(lines, vim.split(c.body or "", "\n"))
+  local last, place_at, numbered = nil, {}, places.latest(c)
   for _, r in ipairs(c.replies or {}) do
     table.insert(lines, "")
+    last = #lines + 1
     table.insert(lines, string.format("**%s** (%s)%s:", r.by or "?", r.at or "", r.commit and (" fixed in " .. short(r.commit)) or ""))
     vim.list_extend(lines, vim.split(r.body or "", "\n"))
+    for i, p in ipairs(r.places or {}) do
+      table.insert(lines, (r.places == numbered and i <= 9 and i .. ". " or "-  ") .. places.describe(p))
+      place_at[#lines] = p
+    end
   end
-  return lines
+  return lines, last, place_at
 end
 
 function M.show()
   with_comment_at_cursor(function(c)
-    vim.lsp.util.open_floating_preview(thread_lines(c), "markdown", { border = "rounded", focus_id = "agent_review", max_width = 100 })
+    vim.lsp.util.open_floating_preview((thread_lines(c)), "markdown", { border = "rounded", focus_id = "agent_review", max_width = 100 })
   end)
 end
 
@@ -1028,6 +1140,8 @@ M._core = {
   toggle = toggle,
   is_approved = is_approved,
   toggle_approved = toggle_approved,
+  is_tangent = is_tangent,
+  comment_from = comment_from,
 }
 
 -- setup ------------------------------------------------------------------------
@@ -1046,6 +1160,12 @@ function M.setup(opts)
     end,
     desc = "Tag lines, e.g. as too complex (menu without an argument)",
   })
+  cmd("ReviewAsk", function(o) M.ask(o.line1, o.line2, o.args) end, {
+    range = true,
+    nargs = "*",
+    desc = "Ask the agent a question on the side, e.g. where something is defined",
+  })
+  cmd("ReviewBack", panel.back, { desc = "Go back to where you were before jumping to a place in an answer" })
   cmd("ReviewAbout", function(o) M.about(o.args) end, {
     nargs = "?",
     complete = function(lead)
@@ -1073,6 +1193,9 @@ function M.setup(opts)
   map("n", "<leader>rc", "<Cmd>ReviewComment<CR>", { desc = "Review: comment on line" })
   map("x", "<leader>rc", ":ReviewComment<CR>", { desc = "Review: comment on selection" })
   map("n", "<leader>ra", M.about, { desc = "Review: comment on a PR, the stack or a thread" })
+  map("n", "<leader>rq", "<Cmd>ReviewAsk<CR>", { desc = "Review: ask a question on the side" })
+  map("x", "<leader>rq", ":ReviewAsk<CR>", { desc = "Review: ask about selection" })
+  map("n", "<leader>rb", panel.back, { desc = "Review: back from a place in an answer" })
   map("n", "<leader>re", M.edit, { desc = "Review: edit comment" })
   map("n", "<leader>rr", M.reply, { desc = "Review: reply (reopens)" })
   map("n", "<leader>rt", "<Cmd>ReviewTag<CR>", { desc = "Review: tag line" })
@@ -1098,6 +1221,7 @@ function M.setup(opts)
   local group = api.nvim_create_augroup("agent-review", { clear = true })
   local refresh = function() vim.schedule(function() pcall(M.refresh) end) end
   api.nvim_create_autocmd("User", { group = group, pattern = "DiffviewDiffBufWinEnter", callback = refresh })
+  api.nvim_create_autocmd("WinLeave", { group = group, callback = panel.left_window })
   local follow = function() vim.schedule(panel.follow) end
   api.nvim_create_autocmd("TabEnter", { group = group, callback = follow })
   api.nvim_create_autocmd("User", { group = group, pattern = "DiffviewDiffBufWinEnter", callback = follow }) -- a new tab
